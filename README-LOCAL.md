@@ -5,6 +5,8 @@ Paperclip ohne Container auf einem Linux-Rechner. Alles läuft über ein Skript:
 ```sh
 ./paperclip-local.sh setup     # einmalig: Abhängigkeiten, Einstellungen
 ./paperclip-local.sh start     # starten → http://127.0.0.1:3100
+./paperclip-local.sh background # im Hintergrund starten (~/.paperclip/local-harness.log)
+./paperclip-local.sh restart   # sauber neu starten und auf Health-Check warten
 ./paperclip-local.sh stop      # herunterfahren (inkl. Datenbank)
 ./paperclip-local.sh status    # läuft es? welches Profil?
 ./paperclip-local.sh reset     # Werkszustand: alle Firmen, Agents, Aufgaben weg

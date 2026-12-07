@@ -5,6 +5,7 @@
 #   ./paperclip-local.sh setup        check Node/pnpm, install dependencies, write settings
 #   ./paperclip-local.sh start        start in the foreground (systemd uses this)
 #   ./paperclip-local.sh background   start detached; log in ~/.paperclip/local-harness.log
+#   ./paperclip-local.sh restart      stop cleanly, start detached, and wait until healthy
 #   ./paperclip-local.sh dev          start with file watching (for changes to Paperclip)
 #   ./paperclip-local.sh status       show health and deployment profile
 #   ./paperclip-local.sh stop         shut Paperclip down, including its embedded database
@@ -28,6 +29,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 SERVICE_NAME="paperclip-local"
+SESSION_SERVICE_NAME="paperclip-local-session"
+LOG_FILE="$HOME/.paperclip/local-harness.log"
+PID_FILE="$HOME/.paperclip/local-harness.pid"
 
 log() { echo "[paperclip-local] $*"; }
 
@@ -104,8 +108,81 @@ instance_root() {
 
 db_pids() { pgrep -f "postgres -D $(instance_root)/db" || true; }
 
+systemd_user_available() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
+unit_active() {
+  local unit="$1"
+  command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$unit" 2>/dev/null
+}
+
 service_active() {
-  command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$SERVICE_NAME" 2>/dev/null
+  unit_active "$SERVICE_NAME" || unit_active "$SESSION_SERVICE_NAME"
+}
+
+# Find PIDs listening on $PORT (ss on Linux, with lsof/fuser fallbacks).
+port_listener_pids() {
+  local pids=""
+  if command -v ss >/dev/null 2>&1; then
+    pids="$(ss -tlnp "sport = :$PORT" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 || true)"
+  elif command -v lsof >/dev/null 2>&1; then
+    pids="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
+  elif command -v fuser >/dev/null 2>&1; then
+    pids="$(fuser "$PORT/tcp" 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+$' || true)"
+  fi
+  echo "$pids"
+}
+
+# Collect all Paperclip server/runner PIDs for this checkout or port so stop
+# never leaves orphaned `tsx src/index.ts` or `node` listeners behind.
+paperclip_server_pids() {
+  local raw_pids=()
+  local pid cmdline ppid pcmd
+
+  while IFS= read -r pid; do
+    [[ -z "$pid" || "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
+    cmdline="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+    if [[ "$cmdline" == *paperclip* || "$cmdline" == *tsx* || "$cmdline" == *node* ]]; then
+      raw_pids+=("$pid")
+      ppid="$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ' || true)"
+      if [[ -n "$ppid" && "$ppid" != "1" && "$ppid" != "$$" && "$ppid" != "$PPID" ]]; then
+        pcmd="$(ps -p "$ppid" -o args= 2>/dev/null || true)"
+        if [[ "$pcmd" == *"$REPO_ROOT"* || "$pcmd" == *paperclip* || "$pcmd" == *tsx* ]]; then
+          raw_pids+=("$ppid")
+        fi
+      fi
+    fi
+  done < <(port_listener_pids)
+
+  while IFS= read -r pid; do
+    [[ -z "$pid" || "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
+    raw_pids+=("$pid")
+  done < <(
+    pgrep -f "$REPO_ROOT/scripts/dev-runner\\.ts" 2>/dev/null || true
+    pgrep -f "$REPO_ROOT/server/node_modules/.*tsx.*src/index\\.ts" 2>/dev/null || true
+    pgrep -f "$REPO_ROOT/node_modules/.*tsx.*src/index\\.ts" 2>/dev/null || true
+  )
+
+  if [[ -f "$PID_FILE" ]]; then
+    pid="$(tr -dc '0-9' <"$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" && "$pid" != "$$" && "$pid" != "$PPID" ]] && kill -0 "$pid" 2>/dev/null; then
+      raw_pids+=("$pid")
+    fi
+  fi
+
+  if (( ${#raw_pids[@]} == 0 )); then
+    return 0
+  fi
+  printf '%s\n' "${raw_pids[@]}" | sort -u
+}
+
+any_pid_alive() {
+  local pid
+  for pid in "$@"; do
+    [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && return 0
+  done
+  return 1
 }
 
 # Shut down an embedded database that outlived its server (crash, hard kill,
@@ -127,23 +204,120 @@ stop_leftover_db() {
 }
 
 stop_paperclip() {
-  if service_active; then
+  # 1. Stop systemd user units cleanly (kills the entire cgroup, including child node/tsx/postgres).
+  if unit_active "$SERVICE_NAME"; then
     log "stopping the systemd user service $SERVICE_NAME ..."
     systemctl --user stop "$SERVICE_NAME"
-  elif server_up || pgrep -f "[s]cripts/dev-runner.ts" >/dev/null; then
+  fi
+  if unit_active "$SESSION_SERVICE_NAME"; then
+    log "stopping the background user unit $SESSION_SERVICE_NAME ..."
+    systemctl --user stop "$SESSION_SERVICE_NAME"
+  fi
+
+  # 2. Ask Paperclip's dev service supervisor to stop if a runner is registered.
+  if server_up || pgrep -f "$REPO_ROOT/scripts/dev-runner\\.ts" >/dev/null 2>&1; then
     load_node
     log "stopping the Paperclip server ..."
     pnpm --silent dev:stop || true
+    for _ in $(seq 1 5); do
+      if ! server_up && [[ -z "$(paperclip_server_pids)" ]]; then
+        break
+      fi
+      sleep 1
+    done
   fi
-  for _ in $(seq 1 30); do
-    server_up || break
-    sleep 1
-  done
+
+  # 3. Cleanly terminate any remaining server/tsx processes that dev:stop left orphaned.
+  local remaining=()
+  mapfile -t remaining < <(paperclip_server_pids)
+  if (( ${#remaining[@]} > 0 )); then
+    log "stopping remaining Paperclip process(es) (pid ${remaining[*]}) ..."
+    if [[ -f "$PID_FILE" ]]; then
+      local pgid
+      pgid="$(tr -dc '0-9' <"$PID_FILE" 2>/dev/null || true)"
+      [[ -n "$pgid" ]] && kill -TERM -- "-$pgid" 2>/dev/null || true
+    fi
+    kill -TERM "${remaining[@]}" 2>/dev/null || true
+    for _ in $(seq 1 15); do
+      if ! server_up && ! any_pid_alive "${remaining[@]}"; then
+        break
+      fi
+      sleep 1
+    done
+    # Escalate only if still alive after graceful SIGTERM window.
+    mapfile -t remaining < <(paperclip_server_pids)
+    if (( ${#remaining[@]} > 0 )); then
+      log "force-stopping unresponsive Paperclip process(es) (pid ${remaining[*]}) ..."
+      kill -KILL "${remaining[@]}" 2>/dev/null || true
+      for _ in $(seq 1 5); do
+        if ! server_up && ! any_pid_alive "${remaining[@]}"; then
+          break
+        fi
+        sleep 1
+      done
+    fi
+  fi
+
+  rm -f "$PID_FILE"
+
   if server_up; then
-    echo "[paperclip-local] Paperclip still answers on $(health_url). Stop the process that started it (Ctrl+C in its terminal)." >&2
+    echo "[paperclip-local] Paperclip still answers on $(health_url). Check which process holds port $PORT." >&2
     return 1
   fi
   stop_leftover_db
+}
+
+print_status() {
+  load_node
+  local body
+  if body="$(curl -fsS "$(health_url)" 2>/dev/null)"; then
+    echo "$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const h=JSON.parse(s);console.log(`status=${h.status} profile=${h.deploymentProfile ?? "standard"} version=${h.version ?? "?"}`)})' 2>/dev/null || echo "$body"
+    return 0
+  fi
+  log "not running ($(health_url) not reachable)"
+  [[ -n "$(db_pids)" ]] && log "note: an embedded database is still running; ./paperclip-local.sh stop shuts it down."
+  return 1
+}
+
+wait_for_server_ready() {
+  local timeout_sec="${1:-45}"
+  for _ in $(seq 1 "$timeout_sec"); do
+    if server_up; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "[paperclip-local] Paperclip did not become healthy on $(health_url) within ${timeout_sec}s." >&2
+  if [[ -f "$LOG_FILE" ]]; then
+    echo "[paperclip-local] last log lines ($LOG_FILE):" >&2
+    tail -n 25 "$LOG_FILE" >&2 || true
+  fi
+  return 1
+}
+
+start_background() {
+  if server_up; then
+    log "already running on $(health_url)"
+    return 0
+  fi
+  mkdir -p "$(dirname "$LOG_FILE")"
+  if command -v systemd-run >/dev/null 2>&1 && systemd_user_available; then
+    systemctl --user reset-failed "$SESSION_SERVICE_NAME" 2>/dev/null || true
+    systemd-run --user \
+      --unit="$SESSION_SERVICE_NAME" \
+      --collect \
+      --working-directory="$REPO_ROOT" \
+      -p KillMode=control-group \
+      -p TimeoutStopSec=25 \
+      -p "StandardOutput=append:$LOG_FILE" \
+      -p "StandardError=append:$LOG_FILE" \
+      "$REPO_ROOT/paperclip-local.sh" start >/dev/null
+    log "started in background (user unit $SESSION_SERVICE_NAME); log: $LOG_FILE"
+  else
+    setsid nohup "$REPO_ROOT/paperclip-local.sh" start >>"$LOG_FILE" 2>&1 < /dev/null &
+    echo "$!" >"$PID_FILE"
+    log "started in background (pid $!); log: $LOG_FILE"
+  fi
 }
 
 cmd="${1:-start}"
@@ -182,10 +356,18 @@ case "$cmd" in
     ;;
   background)
     # Detached start that survives closing the terminal (use systemd for boot).
-    logfile="$HOME/.paperclip/local-harness.log"
-    mkdir -p "$(dirname "$logfile")"
-    setsid nohup "$0" start >"$logfile" 2>&1 < /dev/null &
-    log "started in background; log: $logfile"
+    start_background
+    ;;
+  restart)
+    if unit_active "$SERVICE_NAME"; then
+      log "restarting the systemd user service $SERVICE_NAME ..."
+      systemctl --user restart "$SERVICE_NAME"
+    else
+      stop_paperclip
+      start_background
+    fi
+    wait_for_server_ready 45
+    print_status
     ;;
   dev)
     load_node
@@ -195,14 +377,7 @@ case "$cmd" in
     exec pnpm dev
     ;;
   status)
-    load_node
-    if body="$(curl -fsS "$(health_url)" 2>/dev/null)"; then
-      echo "$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const h=JSON.parse(s);console.log(`status=${h.status} profile=${h.deploymentProfile ?? "standard"} version=${h.version ?? "?"}`)})' 2>/dev/null || echo "$body"
-    else
-      log "not running ($(health_url) not reachable)"
-      [[ -n "$(db_pids)" ]] && log "note: an embedded database is still running; ./paperclip-local.sh stop shuts it down."
-      exit 1
-    fi
+    print_status
     ;;
   stop)
     stop_paperclip
