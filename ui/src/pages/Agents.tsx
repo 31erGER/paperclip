@@ -30,6 +30,11 @@ import { OrgChart } from "./OrgChart";
 import { relativeTime, cn, agentRouteRef, agentUrl } from "../lib/utils";
 import type { OrgChartActions } from "../components/OrgChartControls";
 import { AgentsToolbar } from "../components/AgentsToolbar";
+import {
+  hasSavedAgentsViewMode,
+  loadAgentsViewMode,
+  saveAgentsViewMode,
+} from "../lib/panel-view-preferences"; // fork 31erGER
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -213,13 +218,28 @@ export function Agents({ initialView = "list" }: { initialView?: AgentsView } = 
   const pathSegment = location.pathname.split("/").pop() ?? "all";
   const requestedTab: FilterTab = isFilterTab(pathSegment) ? pathSegment : "all";
   const previewTasks = import.meta.env.DEV && new URLSearchParams(location.search).get("orgTasks") === "demo";
-  const [view, setView] = useState<AgentsView>(() => previewTasks ? "org" : streamlinedUiEnabled ? initialView : "org");
+  // fork 31erGER: remember Agents row (list) vs organigram canvas (org) mode across visits.
+  const defaultView: AgentsView = streamlinedUiEnabled ? initialView : "org";
+  const [viewPreference, setViewPreference] = useState<{ companyId: string | null; view: AgentsView }>(() => ({
+    companyId: selectedCompanyId,
+    view: previewTasks ? "org" : loadAgentsViewMode(selectedCompanyId, defaultView),
+  }));
+  const view: AgentsView = previewTasks
+    ? "org"
+    : viewPreference.companyId === selectedCompanyId
+      ? viewPreference.view
+      : loadAgentsViewMode(selectedCompanyId, defaultView);
+  const handleViewChange = (next: AgentsView) => {
+    setViewPreference({ companyId: selectedCompanyId, view: next });
+    saveAgentsViewMode(selectedCompanyId, next);
+  };
   const forceListView = !streamlinedUiEnabled && isMobile;
   const effectiveView: AgentsView = forceListView ? "list" : view;
 
   useEffect(() => {
-    setView(previewTasks ? "org" : streamlinedUiEnabled ? initialView : "org");
-  }, [initialView, streamlinedUiEnabled, previewTasks]);
+    if (previewTasks || hasSavedAgentsViewMode(selectedCompanyId)) return;
+    setViewPreference({ companyId: selectedCompanyId, view: defaultView });
+  }, [defaultView, previewTasks, selectedCompanyId]);
 
   const { data: instanceSettings } = useQuery({
     queryKey: queryKeys.instance.settings,
@@ -452,7 +472,7 @@ export function Agents({ initialView = "list" }: { initialView?: AgentsView } = 
       effectiveView === "org" && "agents-org-surface h-full min-h-0",
     )}>
       <div className={effectiveView === "org" ? "agents-org-toolbar" : undefined}>
-        <AgentsToolbar orgActions={visibleOrg.length ? chartActions : undefined} orgControlsRef={setOrgControlsContainer} query={query} onQueryChange={setQuery} view={effectiveView} onViewChange={setView}
+        <AgentsToolbar orgActions={visibleOrg.length ? chartActions : undefined} orgControlsRef={setOrgControlsContainer} query={query} onQueryChange={setQuery} view={effectiveView} onViewChange={handleViewChange}
           hideViewToggle={forceListView} onNewAgent={openNewAgent}
           filters={<AgentRosterFilters {...rosterFilters} count={filtered.length} compact />} />
       </div>

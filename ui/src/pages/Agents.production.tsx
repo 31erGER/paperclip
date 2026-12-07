@@ -16,6 +16,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useSidebar } from "../context/SidebarContext";
 import { queryKeys } from "../lib/queryKeys";
 import { isWaitingToStart } from "../lib/agent-queue-wait"; // fork 31erGER
+import { loadAgentsViewMode, saveAgentsViewMode } from "../lib/panel-view-preferences"; // fork 31erGER
 import { isPlatformManagedEnvironment } from "../lib/managed-sandbox-environment";
 import { AgentStatusBadge, AgentStatusCapsule } from "../components/StatusBadge";
 import { EntityRow } from "../components/EntityRow";
@@ -184,7 +185,19 @@ export function Agents() {
   const { isMobile } = useSidebar();
   const pathSegment = location.pathname.split("/").pop() ?? "all";
   const requestedTab: FilterTab = isFilterTab(pathSegment) ? pathSegment : "all";
-  const [view, setView] = useState<"list" | "org">("org");
+  // fork 31erGER: remember Agents row (list) vs organigram canvas (org) mode across visits.
+  const [viewPreference, setViewPreference] = useState<{ companyId: string | null; view: "list" | "org" }>(() => ({
+    companyId: selectedCompanyId,
+    view: loadAgentsViewMode(selectedCompanyId, "org"),
+  }));
+  const view: "list" | "org" =
+    viewPreference.companyId === selectedCompanyId
+      ? viewPreference.view
+      : loadAgentsViewMode(selectedCompanyId, "org");
+  const handleViewChange = (next: "list" | "org") => {
+    setViewPreference({ companyId: selectedCompanyId, view: next });
+    saveAgentsViewMode(selectedCompanyId, next);
+  };
   const forceListView = isMobile;
   const effectiveView: "list" | "org" = forceListView ? "list" : view;
 
@@ -431,7 +444,7 @@ export function Agents() {
                   "p-1.5 transition-colors",
                   effectiveView === "list" ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50"
                 )}
-                onClick={() => setView("list")}
+                onClick={() => handleViewChange("list")}
                 title="List view"
                 aria-label="List view"
                 aria-pressed={effectiveView === "list"}
@@ -443,7 +456,7 @@ export function Agents() {
                   "p-1.5 transition-colors",
                   effectiveView === "org" ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50"
                 )}
-                onClick={() => setView("org")}
+                onClick={() => handleViewChange("org")}
                 title="Org chart view"
                 aria-label="Org chart view"
                 aria-pressed={effectiveView === "org"}

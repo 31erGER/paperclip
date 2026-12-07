@@ -2,6 +2,7 @@ import { useState } from "react";
 import { includeTaskListAncestors, type TaskListItem } from "@/components/TaskList";
 import { applyIssueFilters, countActiveIssueFilters, defaultIssueFilterState, type IssueFilterState } from "@/lib/issue-filters";
 import { loadTaskListView, matchesTaskListView, saveTaskListView, type TaskListView } from "@/lib/task-list-views";
+import { loadTaskLayoutMode, saveTaskLayoutMode, type TaskLayoutMode } from "@/lib/panel-view-preferences"; // fork 31erGER
 
 type CreatorOption = { id: string; label: string; kind: "agent" | "user" };
 const expanded: ReadonlySet<string> = new Set();
@@ -28,8 +29,16 @@ export function useTaskListCollection({ items, companyId, userId, viewStorageKey
   const query = controlledQuery ?? queryState;
   const [preference, setPreference] = useState(() => ({ key: viewStorageKey, view: loadTaskListView(viewStorageKey) }));
   const view = controlledView ?? (preference.key === viewStorageKey ? preference.view : loadTaskListView(viewStorageKey));
-  const [layoutState, setLayoutState] = useState<"list" | "board">("list");
-  const layout = controlledLayout ?? layoutState;
+  const [layoutPreference, setLayoutPreference] = useState<{ companyId: string | null; layout: TaskLayoutMode }>(() => ({
+    companyId,
+    layout: loadTaskLayoutMode(companyId, "list"),
+  }));
+  const layout: TaskLayoutMode =
+    controlledLayout ?? (layoutPreference.companyId === companyId ? layoutPreference.layout : loadTaskLayoutMode(companyId, "list"));
+  const setUncontrolledLayout = (next: TaskLayoutMode) => {
+    setLayoutPreference({ companyId, layout: next });
+    saveTaskLayoutMode(companyId, next);
+  };
   const [filters, setFilters] = useState<IssueFilterState>(() => ({ ...defaultIssueFilterState, ...initialFilters }));
   const [collapse, setCollapse] = useState({ companyId, ids: expanded });
   const collapsedIds = collapse.companyId === companyId ? collapse.ids : expanded;
@@ -70,7 +79,7 @@ export function useTaskListCollection({ items, companyId, userId, viewStorageKey
   const clear = () => { setQuery(""); setFilters(defaultIssueFilterState); setView("all"); };
 
   return {
-    query, setQuery, view, setView, layout, setLayout: onLayoutChange ?? setLayoutState, filters, updateFilters, clear,
+    query, setQuery, view, setView, layout, setLayout: onLayoutChange ?? setUncontrolledLayout, filters, updateFilters, clear,
     companyItems, matchingItems, visibleItems, creators: [...creatorsById.values()],
     collapsedIds, setCollapsedIds, allExpanded,
     toggleExpanded: () => setCollapsedIds(allExpanded ? parentIds : expanded),

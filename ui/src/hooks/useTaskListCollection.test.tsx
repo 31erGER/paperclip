@@ -121,4 +121,21 @@ describe("shared task-list collection behavior", () => {
     expect(collection.creators.map(creator => creator.id)).toEqual(["user:foreign-user"]);
     expect(collection.collapsedIds.size).toBe(0);
   });
+
+  it("remembers list vs board layout across remounts", () => {
+    expect(collection.layout).toBe("list");
+    act(() => collection.setLayout("board"));
+    expect(collection.layout).toBe("board");
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    render();
+    expect(collection.layout).toBe("board");
+
+    act(() => collection.setLayout("list"));
+    act(() => root.unmount());
+    root = createRoot(host);
+    render();
+    expect(collection.layout).toBe("list");
+  });
 });

@@ -35,6 +35,7 @@ import { defaultIssueFilterState, type IssueFilterState } from "@/lib/issue-filt
 import { queryKeys } from "@/lib/queryKeys";
 import { useLocation, useNavigate, useSearchParams } from "@/lib/router";
 import { loadTaskListView, saveTaskListView, taskListViews, taskListViewStorageKey, type TaskListView } from "@/lib/task-list-views";
+import { loadTaskLayoutMode, saveTaskLayoutMode, type TaskLayoutMode } from "@/lib/panel-view-preferences"; // fork 31erGER
 import { normalizeTaskViewKey, ORGANIZATION_SCOPED_PARAMS, taskView } from "@/lib/task-views";
 import type { Issue } from "@paperclipai/shared";
 
@@ -52,7 +53,17 @@ export function CoordinatorTasks({ viewControl }: { viewControl?: ReactNode } = 
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [layout, setLayout] = useState<"list" | "board">("list");
+  // fork 31erGER: remember Tasks row (list) vs kanban (board) layout across navigation & reloads.
+  const [layoutPreference, setLayoutPreference] = useState<{ companyId: string | null; layout: TaskLayoutMode }>(() => ({
+    companyId,
+    layout: loadTaskLayoutMode(companyId, "list"),
+  }));
+  const layout: TaskLayoutMode =
+    layoutPreference.companyId === companyId ? layoutPreference.layout : loadTaskLayoutMode(companyId, "list");
+  const setLayout = (next: TaskLayoutMode) => {
+    setLayoutPreference({ companyId, layout: next });
+    saveTaskLayoutMode(companyId, next);
+  };
   const urlAssignee = JSON.stringify(params.getAll("assignee"));
   const urlStatuses = JSON.stringify(params.getAll("status"));
   const urlLabels = JSON.stringify(params.getAll("label").filter(Boolean));

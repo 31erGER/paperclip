@@ -105,6 +105,7 @@ import {
   saveTaskCollectionPreferences,
   type TaskCollectionPreferenceLocation,
 } from "../lib/task-collection-preferences";
+import { loadTaskLayoutMode, saveTaskLayoutMode } from "../lib/panel-view-preferences"; // fork 31erGER
 import { taskDateGroup, taskDateGroupSeparator, type TaskDateGroup } from "../lib/task-date-groups";
 import { deriveOriginatingActor, ISSUE_STATUSES, ISSUE_DISPLAY_STATUSES, type Issue, type IssueDisplayStatus, type IssueStatus, type Project } from "@paperclipai/shared";
 import { Badge } from "@/components/ui/badge";
@@ -286,13 +287,27 @@ function getIssueColumnsStorageKey(key: string): string {
 function loadIssueCollectionPreferences(
   location: TaskCollectionPreferenceLocation,
 ) {
-  return loadTaskCollectionPreferences<IssueViewState, InboxIssueColumn>({
+  const loaded = loadTaskCollectionPreferences<IssueViewState, InboxIssueColumn>({
     ...location,
     defaultViewState: defaultViewState,
     defaultColumns: DEFAULT_INBOX_ISSUE_COLUMNS,
     normalizeViewState: normalizeIssueViewState,
     normalizeColumns: (value) => normalizeInboxIssueColumns(Array.isArray(value) ? value : []),
   });
+  // fork 31erGER: share the remembered Tasks row/kanban mode across companies and task surfaces.
+  if (location.collectionKey === "paperclip:issues-view" && loaded.source === "default") {
+    const rememberedLayout = loadTaskLayoutMode(
+      location.companyId === "__unscoped__" ? null : location.companyId,
+      loaded.viewState.viewMode,
+    );
+    if (rememberedLayout !== loaded.viewState.viewMode) {
+      return {
+        ...loaded,
+        viewState: { ...loaded.viewState, viewMode: rememberedLayout },
+      };
+    }
+  }
+  return loaded;
 }
 
 
@@ -897,6 +912,10 @@ function StreamlinedIssuesList({
         sortField: patch.sortField ?? viewState.sortField,
         sortDir: patch.sortDir ?? viewState.sortDir,
       });
+    }
+    if (patch.viewMode !== undefined && viewStateKey === "paperclip:issues-view") {
+      // fork 31erGER: mirror Tasks row/kanban preference into the shared panel-view store.
+      saveTaskLayoutMode(selectedCompanyId, patch.viewMode);
     }
     setViewState((prev) => {
       const next = { ...prev, ...sort, ...patch };
