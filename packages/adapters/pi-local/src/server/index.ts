@@ -64,12 +64,21 @@ export {
   resetPiModelsCacheForTests,
 } from "./models.js";
 export { parsePiJsonl, isPiUnknownSessionError } from "./parse.js";
-// fork 31erGER: live RPC steering registry for local Pi runs.
+// fork 31erGER: live RPC steering & post-tool-call pause gate for local Pi runs.
 export {
   canSteerPiRun,
   createPiRpcSession,
   steerPiRun,
   abortPiRun,
   piRpcSteeringEnabled,
+  setPiRpcPauseAfterToolCall,
+  isPiRpcPauseAfterToolCallEnabled,
+  listPausedPiRunIds,
+  isPiRunPausedAtGate,
   type PiSteerResult,
 } from "./live-steering.js";
+export {
+  PI_PAUSE_GATE_TITLE,
+  piPauseGateExtensionSource,
+  preparePiPauseGateExtension,
+} from "./pause-extension.js";

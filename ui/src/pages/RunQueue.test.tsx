@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => ({
   interruptQueuedComments: vi.fn(),
   discardQueuedComment: vi.fn(),
   getGeneral: vi.fn(),
+  getRunQueuePause: vi.fn(),
+  updateRunQueuePause: vi.fn(),
   setBreadcrumbs: vi.fn(),
   pushToast: vi.fn(),
 }));
@@ -57,7 +59,11 @@ vi.mock("@/api/issues", () => ({
   },
 }));
 vi.mock("@/api/instanceSettings", () => ({
-  instanceSettingsApi: { getGeneral: mocks.getGeneral },
+  instanceSettingsApi: {
+    getGeneral: mocks.getGeneral,
+    getRunQueuePause: mocks.getRunQueuePause,
+    updateRunQueuePause: mocks.updateRunQueuePause,
+  },
 }));
 vi.mock("@/context/BreadcrumbContext", () => ({
   useBreadcrumbs: () => ({ setBreadcrumbs: mocks.setBreadcrumbs }),
@@ -324,6 +330,24 @@ describe("RunQueue page", () => {
     vi.clearAllMocks();
 
     mocks.getGeneral.mockResolvedValue({ maxConcurrentAgentRuns: 1 });
+    mocks.getRunQueuePause.mockResolvedValue({
+      state: "running",
+      paused: false,
+      mode: "after_tool_call",
+      requestedAt: null,
+      activeRunCount: 1,
+      pausedRunIds: [],
+      waitingRunCount: 1,
+    });
+    mocks.updateRunQueuePause.mockResolvedValue({
+      state: "pausing",
+      paused: true,
+      mode: "after_tool_call",
+      requestedAt: "2026-01-01T00:05:00Z",
+      activeRunCount: 1,
+      pausedRunIds: [],
+      waitingRunCount: 1,
+    });
     mocks.agentsList.mockImplementation(async (companyId: string) =>
       companyId === companyAlpha.id ? [ceoAgent, engAgent] : [betaAgent],
     );
@@ -495,5 +519,89 @@ describe("RunQueue page", () => {
       cancelButton?.click();
     });
     expect(mocks.cancelRun).toHaveBeenCalledWith("r-queued");
+
+    // Pause control shows normal working state and triggers pause on click
+    const pauseToggle = container.querySelector<HTMLButtonElement>('[data-testid="queue-pause-toggle"]');
+    expect(pauseToggle?.getAttribute("data-pause-state")).toBe("running");
+    expect(pauseToggle?.textContent).toContain("Working · Pause");
+
+    await act(async () => {
+      pauseToggle?.click();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(mocks.updateRunQueuePause).toHaveBeenCalledWith({ paused: true });
+    expect(container.querySelector('[data-testid="queue-pause-toggle"]')?.getAttribute("data-pause-state")).toBe("pausing");
+    expect(container.querySelector('[data-testid="queue-pause-toggle"]')?.textContent).toContain("Pausing…");
+    expect(container.querySelector('[data-testid="queue-pause-banner"]')?.textContent).toContain(
+      "Waiting for pause to kick in",
+    );
+  });
+
+  it("indicates paused state, marks parked active slot, and resumes when Play is pressed", async () => {
+    mocks.liveRunsForCompany.mockImplementation(async (companyId: string) => {
+      if (companyId === companyAlpha.id) {
+        return [
+          makeRun({
+            id: "r-active",
+            status: "running",
+            agentId: engAgent.id,
+            agentName: engAgent.name,
+            issueId: "issue-1",
+            currentToolName: "bash",
+          }),
+        ];
+      }
+      return [];
+    });
+    mocks.getRunQueuePause.mockResolvedValue({
+      state: "paused",
+      paused: true,
+      mode: "after_tool_call",
+      requestedAt: "2026-01-01T00:05:00Z",
+      activeRunCount: 1,
+      pausedRunIds: ["r-active"],
+      waitingRunCount: 0,
+    });
+    mocks.updateRunQueuePause.mockResolvedValue({
+      state: "running",
+      paused: false,
+      mode: "after_tool_call",
+      requestedAt: null,
+      activeRunCount: 1,
+      pausedRunIds: [],
+      waitingRunCount: 1,
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <RunQueue />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+
+    const pauseToggle = container.querySelector<HTMLButtonElement>('[data-testid="queue-pause-toggle"]');
+    expect(pauseToggle?.getAttribute("data-pause-state")).toBe("paused");
+    expect(pauseToggle?.textContent).toContain("Paused · Play");
+    expect(container.querySelector('[data-testid="queue-slot-paused-badge-r-active"]')?.textContent).toContain(
+      "Paused after tool call",
+    );
+    expect(container.querySelector('[data-testid="queue-pause-banner"]')?.textContent).toContain(
+      "Execution is paused",
+    );
+
+    await act(async () => {
+      pauseToggle?.click();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(mocks.updateRunQueuePause).toHaveBeenCalledWith({ paused: false });
+    expect(container.querySelector('[data-testid="queue-pause-toggle"]')?.getAttribute("data-pause-state")).toBe("running");
+    expect(container.querySelector('[data-testid="queue-pause-banner"]')).toBeNull();
   });
 });

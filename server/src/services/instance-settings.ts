@@ -237,6 +237,13 @@ function normalizeGeneralSettings(raw: unknown): InstanceGeneralSettings {
       ...(typeof parsed.data.maxConcurrentAgentRuns === "number"
         ? { maxConcurrentAgentRuns: parsed.data.maxConcurrentAgentRuns }
         : {}),
+      // fork 31erGER: preserve instance-wide run queue pause state and preferred mode.
+      ...(typeof parsed.data.runQueuePaused === "boolean"
+        ? { runQueuePaused: parsed.data.runQueuePaused }
+        : {}),
+      ...(parsed.data.runQueuePauseMode
+        ? { runQueuePauseMode: parsed.data.runQueuePauseMode }
+        : {}),
     };
   }
   return {

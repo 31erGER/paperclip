@@ -1,7 +1,9 @@
-// fork 31erGER: live mid-turn steering for local Pi runs via `pi --mode rpc`.
-// Keeps stdin open for the duration of a local Pi run so board users and
-// executive/manager agents (e.g. CEO) can send `{"type":"steer","message":...}`
-// commands that Pi delivers right after its current tool call, before the next LLM call.
+// fork 31erGER: live mid-turn steering and post-tool-call pause gate for local
+// Pi runs via `pi --mode rpc`. Keeps stdin open for the duration of a local Pi
+// run so board users and executive/manager agents (e.g. CEO) can send
+// `{"type":"steer","message":...}` commands and Paperclip's Run Queue can hold
+// agents cleanly after the current tool call until the user presses Play.
+import { PI_PAUSE_GATE_TITLE } from "./pause-extension.js";
 
 export interface PiSteerResult {
   ok: boolean;
@@ -12,14 +14,47 @@ export interface PiSteerResult {
 export interface PiRpcSessionController {
   readonly runId: string;
   readonly isOpen: boolean;
+  readonly isPausedAtGate: boolean;
+  readonly pausedBoundary: string | null;
   attachStdin(stdin: NodeJS.WritableStream): void;
   onStdoutLine(line: string): void;
   steer(message: string): Promise<PiSteerResult>;
+  resumeFromPauseGate(): void;
   abort(): void;
   dispose(): void;
 }
 
 const activePiRpcSessions = new Map<string, PiRpcSessionController>();
+let holdAtToolBoundary = false;
+
+export function setPiRpcPauseAfterToolCall(enabled: boolean): void {
+  holdAtToolBoundary = enabled;
+  if (!enabled) {
+    for (const session of activePiRpcSessions.values()) {
+      session.resumeFromPauseGate();
+    }
+  }
+}
+
+export function isPiRpcPauseAfterToolCallEnabled(): boolean {
+  return holdAtToolBoundary;
+}
+
+export function listPausedPiRunIds(): string[] {
+  const paused: string[] = [];
+  for (const session of activePiRpcSessions.values()) {
+    if (session.isOpen && session.isPausedAtGate) {
+      paused.push(session.runId);
+    }
+  }
+  return paused;
+}
+
+export function isPiRunPausedAtGate(runId: string | null | undefined): boolean {
+  if (!runId) return false;
+  const session = activePiRpcSessions.get(runId);
+  return Boolean(session && session.isOpen && session.isPausedAtGate);
+}
 
 export function piRpcSteeringEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.PAPERCLIP_PI_RPC_STEERING?.trim().toLowerCase();
@@ -30,7 +65,7 @@ export function piRpcSteeringEnabled(env: NodeJS.ProcessEnv = process.env): bool
 export function canSteerPiRun(runId: string | null | undefined): boolean {
   if (!runId) return false;
   const session = activePiRpcSessions.get(runId);
-  return Boolean(session && session.isOpen);
+  return Boolean(session && session.isOpen && !session.isPausedAtGate);
 }
 
 export async function steerPiRun(
@@ -80,6 +115,7 @@ export function createPiRpcSession(
   let closed = false;
   let seq = 0;
   let agentEndTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingPauseGate: { id: string; boundary: string } | null = null;
   const earlyQueue: Array<{ id: string; payload: string }> = [];
 
   const clearAgentEndTimer = () => {
@@ -108,6 +144,7 @@ export function createPiRpcSession(
   const closeStdin = () => {
     if (closed) return;
     closed = true;
+    pendingPauseGate = null;
     clearAgentEndTimer();
     if (activePiRpcSessions.get(runId) === controller) {
       activePiRpcSessions.delete(runId);
@@ -126,6 +163,12 @@ export function createPiRpcSession(
     runId,
     get isOpen() {
       return !closed;
+    },
+    get isPausedAtGate() {
+      return !closed && pendingPauseGate !== null;
+    },
+    get pausedBoundary() {
+      return !closed && pendingPauseGate ? pendingPauseGate.boundary : null;
     },
 
     attachStdin(stdin: NodeJS.WritableStream) {
@@ -148,11 +191,26 @@ export function createPiRpcSession(
       if (!parsed) return;
       const type = typeof parsed.type === "string" ? parsed.type : "";
 
-      // Headless RPC mode cannot display interactive extension dialogs; cancel them
-      // immediately so a host Pi extension never hangs the run waiting for a reply.
+      // Headless RPC mode cannot display interactive extension dialogs.
+      // Handle Paperclip's own pause-gate handshake first; cancel any other
+      // blocking extension dialog immediately so a host extension never hangs.
       if (type === "extension_ui_request") {
         const method = typeof parsed.method === "string" ? parsed.method : "";
         const id = typeof parsed.id === "string" ? parsed.id : "";
+        const title = typeof parsed.title === "string" ? parsed.title : "";
+        if (id && method === "confirm" && title === PI_PAUSE_GATE_TITLE) {
+          if (holdAtToolBoundary) {
+            const boundary =
+              typeof parsed.message === "string" && parsed.message.trim()
+                ? parsed.message.trim()
+                : "after_tool_call";
+            pendingPauseGate = { id, boundary };
+            clearAgentEndTimer();
+          } else {
+            writeRecord({ type: "extension_ui_response", id, confirmed: true });
+          }
+          return;
+        }
         if (id && BLOCKING_EXTENSION_UI_METHODS.has(method)) {
           writeRecord({ type: "extension_ui_response", id, cancelled: true });
         }
@@ -223,14 +281,27 @@ export function createPiRpcSession(
       return Promise.resolve({ ok: true, disposition: "queued" });
     },
 
+    resumeFromPauseGate() {
+      if (closed || !pendingPauseGate) return;
+      const gate = pendingPauseGate;
+      pendingPauseGate = null;
+      writeRecord({ type: "extension_ui_response", id: gate.id, confirmed: true });
+    },
+
     abort() {
       if (closed) return;
+      if (pendingPauseGate) {
+        const gate = pendingPauseGate;
+        pendingPauseGate = null;
+        writeRecord({ type: "extension_ui_response", id: gate.id, confirmed: false });
+      }
       writeRecord({ id: `abort-${++seq}`, type: "abort" });
       closeStdin();
     },
 
     dispose() {
       clearAgentEndTimer();
+      pendingPauseGate = null;
       closed = true;
       if (activePiRpcSessions.get(runId) === controller) {
         activePiRpcSessions.delete(runId);

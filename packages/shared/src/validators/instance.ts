@@ -34,6 +34,9 @@ export const instanceGeneralSettingsSchema = z.object({
   executionMode: z.enum(["kubernetes", "any"]).optional(),
   // Instance-wide run limit (fork 31erGER). null/absent = unlimited.
   maxConcurrentAgentRuns: z.number().int().min(1).max(MAX_CONCURRENT_AGENT_RUNS_LIMIT).nullable().optional(),
+  // Instance-wide run queue pause controls (fork 31erGER).
+  runQueuePaused: z.boolean().optional(),
+  runQueuePauseMode: z.enum(["after_tool_call", "after_task"]).optional(),
 }).strict();
 
 export const patchInstanceGeneralSettingsSchema = z
@@ -153,6 +156,30 @@ export const startTaskDrainRequestSchema = z.object({
 }).strict().refine(value => value.purpose !== "idle" ||
   (typeof value.ttlMs === "number" && value.ttlMs >= 5_000 && value.ttlMs <= 300_000),
   { message: "Idle holds require ttlMs between 5000 and 300000", path: ["ttlMs"] });
+
+// fork 31erGER: instance-wide run queue pause controls.
+export const RUN_QUEUE_PAUSE_MODES = ["after_tool_call", "after_task"] as const;
+export type RunQueuePauseMode = (typeof RUN_QUEUE_PAUSE_MODES)[number];
+export const runQueuePauseModeSchema = z.enum(RUN_QUEUE_PAUSE_MODES);
+
+export const RUN_QUEUE_EXECUTION_STATES = ["running", "pausing", "paused"] as const;
+export type RunQueueExecutionState = (typeof RUN_QUEUE_EXECUTION_STATES)[number];
+
+export interface RunQueuePauseStatus {
+  state: RunQueueExecutionState;
+  paused: boolean;
+  mode: RunQueuePauseMode;
+  requestedAt: string | null;
+  activeRunCount: number;
+  pausedRunIds: string[];
+  waitingRunCount: number;
+}
+
+export const updateRunQueuePauseSchema = z.object({
+  paused: z.boolean().optional(),
+  mode: runQueuePauseModeSchema.optional(),
+}).strict();
+export type UpdateRunQueuePause = z.infer<typeof updateRunQueuePauseSchema>;
 
 export type InstanceGeneralSettings = z.infer<typeof instanceGeneralSettingsSchema>;
 // The patch schema removes each default so an absent key stays absent. Declare

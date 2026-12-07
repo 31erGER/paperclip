@@ -64,6 +64,7 @@ import { ensurePiModelConfiguredAndAvailable } from "./models.js";
 import { preparePiRuntimeConfig } from "./runtime-config.js";
 import { hostPiConfigLinkEnabled } from "./host-agent-config.js"; // fork 31erGER
 import { createPiRpcSession, piRpcSteeringEnabled } from "./live-steering.js"; // fork 31erGER
+import { preparePiPauseGateExtension } from "./pause-extension.js"; // fork 31erGER
 import { preparePiOpenRouterExtension } from "./openrouter-extension.js";
 import { SANDBOX_INSTALL_COMMAND } from "../index.js";
 
@@ -353,6 +354,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     env.PI_CODING_AGENT_DIR = localAgentConfigDir;
   }
   let attributionExtension: Awaited<ReturnType<typeof preparePiOpenRouterExtension>> | undefined;
+  let pauseGateExtension: Awaited<ReturnType<typeof preparePiPauseGateExtension>> | undefined; // fork 31erGER
   try {
     attributionExtension = await preparePiOpenRouterExtension();
     let attributionExtensionPath = attributionExtension.extensionPath;
@@ -673,8 +675,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       })();
 
       // fork 31erGER: run local Pi in `--mode rpc` so board users and executive/manager
-      // agents can steer active turns mid-run via stdin JSON commands (identical to Pi TUI).
+      // agents can steer active turns mid-run via stdin JSON commands (identical to Pi TUI),
+      // and attach the pause-gate extension so the Run Queue can pause after a tool call.
       const useLocalRpcSteering = !executionTargetIsRemote && piRpcSteeringEnabled(runtimeEnv);
+      if (useLocalRpcSteering) {
+        pauseGateExtension = await preparePiPauseGateExtension();
+      }
 
       const buildArgs = (sessionFile: string, userPrompt: string): string[] => {
         const args: string[] = [];
@@ -707,6 +713,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
         if (extraArgs.length > 0) args.push(...extraArgs);
         args.push("--extension", attributionExtensionPath);
+        if (pauseGateExtension) {
+          args.push("--extension", pauseGateExtension.extensionPath);
+        }
 
         // RPC mode sends the prompt via stdin; print mode passes it as the last positional arg.
         if (!useLocalRpcSteering) {
@@ -969,6 +978,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
     }
   } finally {
-    await Promise.all([preparedRuntimeConfig.cleanup(), attributionExtension?.cleanup()]);
+    await Promise.all([
+      preparedRuntimeConfig.cleanup(),
+      attributionExtension?.cleanup(),
+      pauseGateExtension?.cleanup(),
+    ]);
   }
 }

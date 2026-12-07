@@ -13,8 +13,11 @@ import {
   Cpu,
   Hourglass,
   ListOrdered,
+  Loader2,
   MessageCircle,
   MessageSquareText,
+  Pause,
+  Play,
   RefreshCw,
   Send,
   Settings,
@@ -28,6 +31,9 @@ import {
   type Issue,
   type IssueComment,
   type IssueQueuedCommentQueue,
+  type RunQueuePauseMode,
+  type RunQueuePauseStatus,
+  type UpdateRunQueuePause,
 } from "@paperclipai/shared";
 import { agentChatsApi } from "@/api/agentChats";
 import { agentsApi } from "@/api/agents";
@@ -36,6 +42,7 @@ import { instanceSettingsApi } from "@/api/instanceSettings";
 import { issuesApi } from "@/api/issues";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentStatusDot } from "@/components/AgentStatusIndicator";
+import { RunQueuePauseControl } from "@/components/RunQueuePauseControl";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
@@ -218,6 +225,7 @@ function SlotCard({
   onToggleExpand,
   cancellingId,
   onCancel,
+  isPausedAtGate,
 }: {
   slot: VisualQueueSlot;
   showCompanyBadge: boolean;
@@ -226,6 +234,7 @@ function SlotCard({
   onToggleExpand: () => void;
   cancellingId: string | null;
   onCancel: (item: QueueRunItem) => void;
+  isPausedAtGate: boolean;
 }) {
   const isExpress = slot.kind === "express";
   const item = slot.item;
@@ -262,25 +271,44 @@ function SlotCard({
     );
   }
 
-  const activityLine = item.currentToolName
-    ? `Running ${item.currentToolName}${item.currentStatusMessage ? ` · ${item.currentStatusMessage}` : ""}`
-    : item.currentStatusMessage?.trim() || "Generating response…";
+  const activityLine = isPausedAtGate
+    ? "Paused after tool call — waiting for Play"
+    : item.currentToolName
+      ? `Running ${item.currentToolName}${item.currentStatusMessage ? ` · ${item.currentStatusMessage}` : ""}`
+      : item.currentStatusMessage?.trim() || "Generating response…";
   const elapsed = formatQueueDuration(item.startedAt ?? item.createdAt, nowMs);
   const isCancelling = cancellingId === item.id;
 
   return (
     <div
       data-testid={`queue-slot-${slot.key}`}
-      data-slot-state="occupied"
-      className="flex min-h-32 flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-xs"
+      data-slot-state={isPausedAtGate ? "paused" : "occupied"}
+      className={cn(
+        "flex min-h-32 flex-col justify-between gap-3 rounded-xl border bg-card p-4 shadow-xs",
+        isPausedAtGate ? "border-(--status-agent-paused)/60" : "border-border",
+      )}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <AgentStatusDot status="running" size="sm" />
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-(--status-agent-running)">
+          <AgentStatusDot status={isPausedAtGate ? "paused" : "running"} size="sm" />
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 text-xs font-medium",
+              isPausedAtGate ? "text-(--status-agent-paused)" : "text-(--status-agent-running)",
+            )}
+          >
             {isExpress ? <Zap className="size-3 shrink-0" aria-hidden="true" /> : null}
             <span>{slot.label}</span>
           </span>
+          {isPausedAtGate ? (
+            <Badge
+              variant="outline"
+              data-testid={`queue-slot-paused-badge-${item.id}`}
+              className="border-(--status-agent-paused)/60 text-(length:--text-micro) text-(--status-agent-paused)"
+            >
+              Paused after tool call
+            </Badge>
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {showCompanyBadge ? (
@@ -721,6 +749,32 @@ export function RunQueue() {
     staleTime: 30_000,
   });
 
+  // fork 31erGER: live Run Queue pause status across all companies.
+  const pauseStatusQuery = useQuery({
+    queryKey: queryKeys.instance.runQueuePause,
+    queryFn: () => instanceSettingsApi.getRunQueuePause(),
+    refetchInterval: (query) => (query.state.data?.state === "pausing" ? 1_500 : 5_000),
+  });
+
+  const pauseStatus: RunQueuePauseStatus = useMemo(
+    () =>
+      pauseStatusQuery.data ?? {
+        state: "running",
+        paused: false,
+        mode: "after_tool_call",
+        requestedAt: null,
+        activeRunCount: 0,
+        pausedRunIds: [],
+        waitingRunCount: 0,
+      },
+    [pauseStatusQuery.data],
+  );
+
+  const pausedRunIdSet = useMemo(
+    () => new Set(pauseStatus.pausedRunIds),
+    [pauseStatus.pausedRunIds],
+  );
+
   const effectiveLimit = useMemo(
     () =>
       effectiveMaxConcurrentAgentRuns(
@@ -1045,6 +1099,65 @@ export function RunQueue() {
     onSettled: () => setMessageBusyKey(null),
   });
 
+  const pauseMutation = useMutation({
+    mutationFn: (patch: UpdateRunQueuePause) => instanceSettingsApi.updateRunQueuePause(patch),
+    onSuccess: async (nextStatus, patch) => {
+      queryClient.setQueryData(queryKeys.instance.runQueuePause, nextStatus);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.instance.generalSettings }),
+        ...queriedCompanies.map((company) =>
+          queryClient.invalidateQueries({ queryKey: queryKeys.liveRuns(company.id) }),
+        ),
+      ]);
+      if (patch.paused === true) {
+        pushToast({
+          title:
+            nextStatus.state === "paused"
+              ? "Execution paused"
+              : nextStatus.mode === "after_tool_call"
+                ? "Pausing after current tool call…"
+                : "Pausing after current task…",
+          body:
+            nextStatus.state === "paused"
+              ? "Queued runs and new messages are held until you press Play."
+              : "Waiting for active work to reach the pause point.",
+          tone: "info",
+        });
+      } else if (patch.paused === false) {
+        pushToast({
+          title: "Execution resumed",
+          body: "Paperclip is working normally again.",
+          tone: "success",
+        });
+      } else if (patch.mode) {
+        pushToast({
+          title: "Pause behavior updated",
+          body:
+            patch.mode === "after_tool_call"
+              ? "Agents will pause right after the current tool call."
+              : "Active tasks will finish and the next message will be held.",
+          tone: "info",
+        });
+      }
+    },
+    onError: (error) => {
+      pushToast({
+        title: "Could not update pause state",
+        body: error instanceof Error ? error.message : "Request failed",
+        tone: "error",
+      });
+    },
+  });
+
+  const handleTogglePause = (nextPaused: boolean) => {
+    pauseMutation.mutate({ paused: nextPaused });
+  };
+
+  const handleSelectPauseMode = (nextMode: RunQueuePauseMode) => {
+    if (nextMode === pauseStatus.mode) return;
+    pauseMutation.mutate({ mode: nextMode });
+  };
+
   const isRefreshing =
     liveRunQueries.some((query) => query.isFetching) ||
     queuedCommentQueries.some((query) => query.isFetching);
@@ -1057,6 +1170,7 @@ export function RunQueue() {
     for (const query of queuedCommentQueries) void query.refetch();
     for (const query of triggerCommentQueries) void query.refetch();
     void generalSettings.refetch();
+    void pauseStatusQuery.refetch();
   };
 
   const showCompanyBadges = scope === "all" && activeCompanies.length > 1;
@@ -1141,6 +1255,12 @@ export function RunQueue() {
             <RefreshCw className={cn("size-3.5", isRefreshing && "motion-safe:animate-spin")} aria-hidden="true" />
             <span>Refresh</span>
           </Button>
+          <RunQueuePauseControl
+            status={pauseStatus}
+            disabled={pauseMutation.isPending}
+            onTogglePause={handleTogglePause}
+            onSelectMode={handleSelectPauseMode}
+          />
           <Button asChild variant="outline" size="sm">
             <Link to="/company/settings">
               <Settings className="size-3.5" aria-hidden="true" />
@@ -1149,6 +1269,63 @@ export function RunQueue() {
           </Button>
         </div>
       </div>
+
+      {/* fork 31erGER: pause status banner when pausing or paused */}
+      {pauseStatus.state !== "running" ? (
+        <div
+          role="status"
+          data-testid="queue-pause-banner"
+          data-pause-state={pauseStatus.state}
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
+            pauseStatus.state === "paused"
+              ? "border-(--status-agent-paused) bg-(--status-agent-paused)/15 text-foreground"
+              : "border-(--status-agent-paused)/60 bg-(--status-agent-paused)/10 text-foreground",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            {pauseStatus.state === "pausing" ? (
+              <Loader2
+                className="size-4 shrink-0 motion-safe:animate-spin text-(--status-agent-paused)"
+                aria-hidden="true"
+              />
+            ) : (
+              <Pause
+                className="size-4 shrink-0 text-(--status-agent-paused)"
+                aria-hidden="true"
+              />
+            )}
+            <div className="min-w-0">
+              <div className="font-medium">
+                {pauseStatus.state === "pausing"
+                  ? "Waiting for pause to kick in…"
+                  : "Execution is paused"}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {pauseStatus.state === "pausing"
+                  ? pauseStatus.mode === "after_tool_call"
+                    ? `Waiting for ${pauseStatus.waitingRunCount} active ${pauseStatus.waitingRunCount === 1 ? "run" : "runs"} to finish the current tool call. No new tasks or messages will start.`
+                    : `Waiting for ${pauseStatus.waitingRunCount} active ${pauseStatus.waitingRunCount === 1 ? "task" : "tasks"} to finish. Queued runs and next messages are held.`
+                  : pauseStatus.pausedRunIds.length > 0
+                    ? `${pauseStatus.pausedRunIds.length} active ${pauseStatus.pausedRunIds.length === 1 ? "agent is" : "agents are"} waiting after a tool call. Queued runs and new messages are held until you press Play.`
+                    : "All queued runs and new messages are held across companies until you press Play."}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={pauseMutation.isPending}
+            onClick={() => handleTogglePause(false)}
+            data-testid="queue-pause-banner-resume"
+            className="gap-1.5 border-(--status-agent-paused)/60"
+          >
+            <Play className="size-3.5 fill-current" aria-hidden="true" />
+            <span>{pauseStatus.state === "pausing" ? "Cancel pause" : "Play"}</span>
+          </Button>
+        </div>
+      ) : null}
 
       {/* Summary metrics bar */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1240,6 +1417,7 @@ export function RunQueue() {
                 onToggleExpand={() => slot.item && toggleMetaExpanded(`run:${slot.item.id}`)}
                 cancellingId={cancellingId}
                 onCancel={(item) => cancelMutation.mutate(item)}
+                isPausedAtGate={Boolean(slot.item && pausedRunIdSet.has(slot.item.id))}
               />
             ))}
           </div>
@@ -1291,9 +1469,13 @@ export function RunQueue() {
         <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/30 px-3 py-1 font-medium">
           <ArrowDown className="size-3.5" />
           <span>
-            {view.queued.length > 0
-              ? `${view.queued.length} queued runs · next free slot picks #1`
-              : "Run queue clear"}
+            {pauseStatus.state !== "running"
+              ? pauseStatus.state === "pausing"
+                ? "Pausing queue · new runs held"
+                : "Execution paused · press Play to resume queued runs"
+              : view.queued.length > 0
+                ? `${view.queued.length} queued runs · next free slot picks #1`
+                : "Run queue clear"}
           </span>
         </span>
         <div className="h-px flex-1 bg-border" />

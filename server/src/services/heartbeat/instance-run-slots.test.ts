@@ -66,6 +66,16 @@ describe("instance run slots", () => {
     await expect(assertInstanceRunSlotFree(tx, [], "local_only")).rejects.toBeInstanceOf(InstanceRunSlotsFull);
   });
 
+  it("blocks both normal and express runs when the run queue is paused, even in standard unlimited profile", async () => {
+    const { tx: normalTx } = fakeTx({ runQueuePaused: true }, 0);
+    await expect(assertInstanceRunSlotFree(normalTx, [], "standard")).rejects.toBeInstanceOf(InstanceRunSlotsFull);
+
+    const { tx: expressTx } = fakeTx({ runQueuePaused: true }, 0);
+    await expect(
+      assertInstanceRunSlotFree(expressTx, [], "local_only", { express: true }),
+    ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
+  });
+
   it("admits an express/steering run into the +1 reserved slot while 1 background run is active, and caps at limit + 1", async () => {
     const { tx: txWithOne } = fakeTx({}, 1);
     await expect(

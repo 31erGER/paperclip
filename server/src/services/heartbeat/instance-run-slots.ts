@@ -82,18 +82,36 @@ export function isExpressSlotEligible(input: RunSlotPriorityInput): boolean {
 
 type SettingsReader = Pick<Db, "select">;
 
-/** Effective instance-wide limit, or null when unlimited. */
-export async function readInstanceRunLimit(
+/** Returns true when the operator has paused the instance-wide run queue. */
+export function isInstanceRunQueuePaused(general: unknown): boolean {
+  if (!general || typeof general !== "object" || Array.isArray(general)) return false;
+  return (general as Record<string, unknown>).runQueuePaused === true;
+}
+
+async function readInstanceRunSlotPolicy(
   db: SettingsReader,
   profile: DeploymentProfile = resolveDeploymentProfile(),
-): Promise<number | null> {
+): Promise<{ limit: number | null; paused: boolean }> {
   const [row] = await db
     .select({ general: instanceSettings.general })
     .from(instanceSettings)
     .where(eq(instanceSettings.singletonKey, "default"))
     .limit(1);
-  const configured = (row?.general as Record<string, unknown> | undefined)?.maxConcurrentAgentRuns;
-  return effectiveMaxConcurrentAgentRuns(typeof configured === "number" ? configured : null, profile);
+  const general = row?.general as Record<string, unknown> | undefined;
+  const configured = general?.maxConcurrentAgentRuns;
+  return {
+    limit: effectiveMaxConcurrentAgentRuns(typeof configured === "number" ? configured : null, profile),
+    paused: isInstanceRunQueuePaused(general),
+  };
+}
+
+/** Effective instance-wide limit, or null when unlimited. */
+export async function readInstanceRunLimit(
+  db: SettingsReader,
+  profile: DeploymentProfile = resolveDeploymentProfile(),
+): Promise<number | null> {
+  const policy = await readInstanceRunSlotPolicy(db, profile);
+  return policy.limit;
 }
 
 export class InstanceRunSlotsFull extends Error {
@@ -122,7 +140,10 @@ export async function assertInstanceRunSlotFree(
   profile: DeploymentProfile = resolveDeploymentProfile(),
   options: { express?: boolean } = {},
 ): Promise<void> {
-  const limit = await readInstanceRunLimit(tx, profile);
+  const { limit, paused } = await readInstanceRunSlotPolicy(tx, profile);
+  // fork 31erGER: when the Run Queue is paused, hold all new runs (including express)
+  // in the queue until the operator presses Play again.
+  if (paused) throw new InstanceRunSlotsFull(0, 0);
   if (limit === null) return;
   const effectiveLimit = options.express ? limit + EXPRESS_STEERING_EXTRA_SLOTS : limit;
   await tx.execute(sql`select pg_advisory_xact_lock(${INSTANCE_RUN_SLOT_LOCK_KEY})`);

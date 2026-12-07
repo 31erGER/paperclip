@@ -1972,6 +1972,14 @@ export {
   MAX_TASK_DRAIN_TTL_MS,
   startTaskDrainRequestSchema,
   type StartTaskDrainRequest,
+  RUN_QUEUE_PAUSE_MODES,
+  RUN_QUEUE_EXECUTION_STATES,
+  runQueuePauseModeSchema,
+  updateRunQueuePauseSchema,
+  type RunQueuePauseMode,
+  type RunQueueExecutionState,
+  type RunQueuePauseStatus,
+  type UpdateRunQueuePause,
 } from "./validators/instance.js";
 
 export {

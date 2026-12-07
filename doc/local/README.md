@@ -84,6 +84,14 @@ sequentially without flooding the local server.
   queue with 1-click jump and stop/cancel actions. The sidebar **Active now**
   card, the Chat contact list, and an in-chat banner also provide 1-click links
   straight to where an agent is currently executing.
+- **Pause / Play execution control (top of `/queue`)**: Next to **Queue settings**,
+  a 3-state split button shows whether Paperclip is working normally
+  (`Working · Pause`), waiting for the pause to kick in (`Pausing…`), or paused
+  (`Paused · Play`). Use the dropdown chevron to choose between **Wait after
+  current tool call** (preferred default — local Pi RPC runs finish the active
+  tool call and pause at the RPC boundary before the next step, while queued
+  runs and messages wait) or **Finish current task, hold next** (active runs
+  finish cleanly while queued runs and next messages wait until you press Play).
 
 ## Local models with Pi
 

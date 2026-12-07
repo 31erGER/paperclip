@@ -8,7 +8,13 @@ import {
   patchInstanceExperimentalSettingsSchema,
   patchInstanceGeneralSettingsSchema,
   startTaskDrainRequestSchema,
+  updateRunQueuePauseSchema,
 } from "@paperclipai/shared";
+import {
+  applyRunQueuePauseModeToRuntime,
+  getRunQueuePauseStatus,
+  readRunQueuePauseSettings,
+} from "../services/heartbeat/run-queue-pause.js"; // fork 31erGER
 import { conflict, forbidden } from "../errors.js";
 import { assertAgentsReadyForEnvironmentChange } from "../services/plugin-environment-driver.js";
 import {
@@ -145,6 +151,11 @@ export function instanceSettingsRoutes(
   const environments = environmentService(db);
   const heartbeat = heartbeatService(db, { pluginWorkerManager: pluginWorkers });
 
+  // fork 31erGER: synchronize the in-memory Pi RPC pause gate with persisted settings on boot.
+  void readRunQueuePauseSettings(db)
+    .then(({ paused, mode }) => applyRunQueuePauseModeToRuntime(paused, mode))
+    .catch(() => {});
+
   router.get("/instance/settings", async (req, res) => {
     assertBoardOrgAccess(req);
     res.json(await svc.get());
@@ -201,6 +212,61 @@ export function instanceSettingsRoutes(
     assertBoardOrgAccess(req);
     res.json(await svc.getGeneral());
   });
+
+  // fork 31erGER: instance-wide Run Queue pause status and control endpoints.
+  router.get("/instance/run-queue/pause", async (req, res) => {
+    assertBoardOrgAccess(req);
+    res.json(await getRunQueuePauseStatus(db));
+  });
+
+  router.patch(
+    "/instance/run-queue/pause",
+    validate(updateRunQueuePauseSchema),
+    async (req, res) => {
+      assertCanManageInstanceSettings(req);
+      const current = await readRunQueuePauseSettings(db);
+      const nextPaused = req.body.paused ?? current.paused;
+      const nextMode = req.body.mode ?? current.mode;
+
+      await svc.updateGeneral({
+        runQueuePaused: nextPaused,
+        runQueuePauseMode: nextMode,
+      });
+      applyRunQueuePauseModeToRuntime(nextPaused, nextMode);
+
+      const actor = getActorInfo(req);
+      const companyIds = await svc.listCompanyIds();
+      await Promise.all(
+        companyIds.map((companyId) =>
+          logActivity(db, {
+            companyId,
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            agentId: actor.agentId,
+            runId: actor.runId,
+            agentApiKeyId: actor.agentApiKeyId,
+            action: "instance.run_queue_pause.updated",
+            entityType: "instance_settings",
+            entityId: "default",
+            details: {
+              paused: nextPaused,
+              mode: nextMode,
+              previousPaused: current.paused,
+              previousMode: current.mode,
+            },
+          }),
+        ),
+      );
+
+      if (current.paused && !nextPaused) {
+        void heartbeat.resumeQueuedRunsAfterDrain().catch((err) => {
+          logger.error({ err }, "failed to resume queued runs after run queue unpause");
+        });
+      }
+
+      res.json(await getRunQueuePauseStatus(db));
+    },
+  );
 
   router.patch(
     "/instance/settings/general",

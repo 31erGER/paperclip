@@ -699,6 +699,7 @@ export const queryKeys = {
     settings: ["instance", "settings"] as const,
     generalSettings: ["instance", "general-settings"] as const,
     experimentalSettings: ["instance", "experimental-settings"] as const,
+    runQueuePause: ["instance", "run-queue-pause"] as const, // fork 31erGER
   },
   health: ["health"] as const,
   stagingCommit: ["staging-commit"] as const,
