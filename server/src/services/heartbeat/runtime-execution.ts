@@ -56,7 +56,7 @@ import { remoteExecutionHasStopped } from "../remote-execution-termination.js";
 import { registerAdapterExecutionControl } from "../adapter-execution-control.js";
 import { resolveManagedOpenAiBilling } from "@paperclipai/adapter-utils";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { heartbeatRuns, nativeRunFinalizations, workspaceOperations } from "@paperclipai/db";
+import { companies, heartbeatRuns, nativeRunFinalizations, workspaceOperations } from "@paperclipai/db";
 import { conflict } from "../../errors.js";
 import { getStartupTraceContext } from "../../instrumentation.js";
 import { logger } from "../../middleware/logger.js";
@@ -890,9 +890,23 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
       if (managedMcpConfig) {
         adapterContext.paperclipManagedMcp = managedMcpConfig;
       }
-      // fork 31erGER: ensure the company's shared Vault folder is initialized before the agent runs.
+      // fork 31erGER: ensure the company's named Vault folder is initialized and pass its exact path to every adapter.
       const { ensureCompanyVault } = await import("../vault.js");
-      await ensureCompanyVault(agent.companyId).catch(() => {});
+      const [companyForVault] = await db
+        .select({ name: companies.name })
+        .from(companies)
+        .where(eq(companies.id, agent.companyId))
+        .limit(1);
+      const companyVaultDir = await ensureCompanyVault(agent.companyId, companyForVault?.name).catch(() => null);
+      const runtimeConfigWithVault = companyVaultDir
+        ? {
+            ...runtimeConfig,
+            env: {
+              ...parseObject(runtimeConfig.env),
+              PAPERCLIP_VAULT_DIR: companyVaultDir,
+            },
+          }
+        : runtimeConfig;
       const guardedDispatch =
         await dispatchWithTiming(
           (markDispatchStarted) => {
@@ -904,7 +918,7 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
               runId: run.id,
               agent,
               runtime: runtimeForAdapter,
-              config: runtimeConfig,
+              config: runtimeConfigWithVault,
               context: adapterContext,
               executionContinuation: executionContinuation ?? null,
               runtimeCommandSpec:

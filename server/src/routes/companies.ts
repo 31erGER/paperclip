@@ -1330,6 +1330,11 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
       res.status(404).json({ error: "Company not found" });
       return;
     }
+    // fork 31erGER: keep the company's named Vault folder aligned when renamed.
+    if (company.name !== existingCompany.name) {
+      const { ensureCompanyVault } = await import("../services/vault.js");
+      await ensureCompanyVault(company.id, company.name).catch(() => {});
+    }
     if (!lifecycleEventEmittedByService) {
       await logActivity(db, {
         companyId,

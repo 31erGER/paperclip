@@ -179,6 +179,7 @@ const AGENT_FORBIDDEN_SEGMENTS = new Set([
   ...GIT_FORBIDDEN_SEGMENTS,
   ".gitignore",
   ".obsidian",
+  ".paperclip-vault.json",
 ]);
 
 export function normalizeVaultRelativePath(rawPath: string): string | null {
@@ -209,7 +210,13 @@ export function isAgentForbiddenVaultPath(relPath: string): boolean {
 
 export function isHiddenVaultSegment(segment: string): boolean {
   const lower = segment.toLowerCase();
-  return lower === ".git" || lower === ".obsidian" || lower === ".ds_store" || lower === ".trash";
+  return (
+    lower === ".git" ||
+    lower === ".obsidian" ||
+    lower === ".ds_store" ||
+    lower === ".trash" ||
+    lower === ".paperclip-vault.json"
+  );
 }
 
 export function classifyVaultFileType(filePath: string): VaultFileType {

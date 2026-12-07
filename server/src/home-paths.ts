@@ -9,7 +9,10 @@ import {
   resolveDefaultSecretsKeyFilePath as resolveSharedDefaultSecretsKeyFilePath,
   resolveDefaultStorageDir as resolveSharedDefaultStorageDir,
   resolveHomeAwarePath,
+  findExistingCompanyVaultDir, // fork 31erGER
   resolveCompanyVaultDir, // fork 31erGER
+  resolveVaultRoot, // fork 31erGER
+  VAULT_METADATA_FILENAME, // fork 31erGER
   resolvePaperclipConfigPathForInstance,
   resolvePaperclipHomeDir,
   resolvePaperclipInstanceId,
@@ -18,7 +21,10 @@ import {
 
 export {
   expandHomePrefix,
+  findExistingCompanyVaultDir, // fork 31erGER
   resolveCompanyVaultDir, // fork 31erGER
+  resolveVaultRoot, // fork 31erGER
+  VAULT_METADATA_FILENAME, // fork 31erGER
   resolveHomeAwarePath,
   resolvePaperclipHomeDir,
   resolvePaperclipInstanceId,

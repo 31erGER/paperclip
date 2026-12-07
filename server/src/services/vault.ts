@@ -18,7 +18,12 @@ import {
   type VaultSearchMatch,
   type VaultTreeNode,
 } from "@paperclipai/shared";
-import { resolveCompanyVaultDir } from "../home-paths.js";
+import {
+  findExistingCompanyVaultDir,
+  resolveCompanyVaultDir,
+  resolveVaultRoot,
+  VAULT_METADATA_FILENAME,
+} from "../home-paths.js";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 
 export type VaultActorRole = "board" | "agent";
@@ -207,8 +212,44 @@ export async function ensureCompanyVault(
   companyId: string,
   companyName?: string,
 ): Promise<string> {
-  const vaultRoot = resolveCompanyVaultDir(companyId);
-  await fs.mkdir(vaultRoot, { recursive: true });
+  const vaultRootParent = resolveVaultRoot();
+  await fs.mkdir(vaultRootParent, { recursive: true, mode: 0o755 });
+
+  let vaultRoot = resolveCompanyVaultDir(companyId, { companyName });
+  const existingDir = findExistingCompanyVaultDir(vaultRootParent, companyId);
+  if (existingDir && existingDir !== vaultRoot) {
+    if (!(await exists(vaultRoot))) {
+      await fs.rename(existingDir, vaultRoot);
+    } else if (!companyName?.trim()) {
+      vaultRoot = existingDir;
+    }
+  }
+
+  await fs.mkdir(vaultRoot, { recursive: true, mode: 0o755 });
+
+  const markerPath = path.join(vaultRoot, VAULT_METADATA_FILENAME);
+  const desiredMarker = `${JSON.stringify(
+    {
+      companyId,
+      companyName: companyName?.trim() || null,
+    },
+    null,
+    2,
+  )}\n`;
+  let shouldWriteMarker = true;
+  if (await exists(markerPath)) {
+    try {
+      const current = await fs.readFile(markerPath, "utf8");
+      if (current === desiredMarker || (!companyName?.trim() && current.includes(`"${companyId}"`))) {
+        shouldWriteMarker = false;
+      }
+    } catch {
+      // rewrite marker if unreadable
+    }
+  }
+  if (shouldWriteMarker) {
+    await fs.writeFile(markerPath, desiredMarker, { encoding: "utf8", mode: 0o644 });
+  }
 
   const entries = await fs.readdir(vaultRoot);
   const meaningful = entries.filter(

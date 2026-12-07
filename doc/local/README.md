@@ -108,10 +108,10 @@ operator's own Pi setup from `~/.pi/agent` (extensions, packages,
 
 ## Company Vault (Obsidian-compatible knowledge & whiteboard)
 
-Each company gets a shared **Vault** folder under `<paperclip-repo>/vaults/<companyId>`
-(overrideable via
-`PAPERCLIP_VAULT_ROOT`, ignored by Paperclip's `.gitignore` so you can manage your own
-`git` repo per vault) containing plain Markdown (`.md`) notes and Obsidian JSON Canvas 1.0
+Each company gets a shared **Vault** folder named after the company under
+`~/Documents/Paperclip-Vault/<CompanyName>` (overrideable via
+`PAPERCLIP_VAULT_ROOT`; legacy UUID folders are migrated automatically)
+containing plain Markdown (`.md`) notes and Obsidian JSON Canvas 1.0
 (`.canvas`) whiteboards.
 
 - **Open in Obsidian**: copy the folder path from the bottom of the Vault

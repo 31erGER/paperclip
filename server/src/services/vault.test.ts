@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveCompanyVaultDir } from "../home-paths.js";
 import { vaultService } from "./vault.js";
 
 describe("vaultService", () => {
@@ -23,10 +24,10 @@ describe("vaultService", () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  it("scaffolds starter obsidian vault files and canvas on first access", async () => {
+  it("scaffolds starter obsidian vault files in a company-named folder and hides marker metadata", async () => {
     const index = await svc.getIndex(companyId, "Acme");
     expect(index.info.gitAllowedForAgents).toBe(false);
-    expect(index.info.vaultPath).toBe(path.join(tmpRoot, companyId));
+    expect(index.info.vaultPath).toBe(path.join(tmpRoot, "Acme"));
     const names = index.tree.map((node) => node.name);
     expect(names).toContain("INDEX.md");
     expect(names).toContain("BOARD.md");
@@ -35,11 +36,40 @@ describe("vaultService", () => {
     expect(names).toContain("projects");
     expect(names).toContain("decisions");
     expect(names).not.toContain(".gitignore");
+    expect(names).not.toContain(".paperclip-vault.json");
+
+    // Adapters calling resolveCompanyVaultDir(companyId) without companyName resolve the named folder via marker
+    expect(resolveCompanyVaultDir(companyId)).toBe(path.join(tmpRoot, "Acme"));
 
     const board = await svc.readFile(companyId, "BOARD.md", "agent");
     expect(board.boardOnly).toBe(true);
     expect(board.backlinks.some((b) => b.sourcePath === "INDEX.md")).toBe(true);
     expect(board.backlinks.some((b) => b.sourcePath === "Overview.canvas")).toBe(true);
+  });
+
+  it("migrates legacy UUID folders, handles company renames, and disambiguates name collisions", async () => {
+    const legacyId = "legacy-uuid-1234";
+    const legacyDir = path.join(tmpRoot, legacyId);
+    await fs.mkdir(legacyDir, { recursive: true });
+    await fs.writeFile(path.join(legacyDir, "NOTES.md"), "# Existing note\n", "utf8");
+
+    // First access with company name migrates legacy UUID folder -> named folder
+    const migrated = await svc.getIndex(legacyId, "Alpha Corp");
+    expect(migrated.info.vaultPath).toBe(path.join(tmpRoot, "Alpha Corp"));
+    const note = await svc.readFile(legacyId, "NOTES.md", "agent", "Alpha Corp");
+    expect(note.content).toContain("Existing note");
+
+    // Renaming the company moves its vault folder cleanly
+    const renamed = await svc.getIndex(legacyId, "Alpha Holdings");
+    expect(renamed.info.vaultPath).toBe(path.join(tmpRoot, "Alpha Holdings"));
+    const noteAfterRename = await svc.readFile(legacyId, "NOTES.md", "agent");
+    expect(noteAfterRename.content).toContain("Existing note");
+
+    // A second company with the same name gets a disambiguated folder without colliding
+    const secondId = "other-company-9999";
+    const second = await svc.getIndex(secondId, "Alpha Holdings");
+    expect(second.info.vaultPath).toBe(path.join(tmpRoot, "Alpha Holdings-other-co"));
+    expect(resolveCompanyVaultDir(secondId)).toBe(path.join(tmpRoot, "Alpha Holdings-other-co"));
   });
 
   it("allows agents to read/write normal notes but blocks board-only files and git/obsidian metadata", async () => {
@@ -96,6 +126,9 @@ describe("vaultService", () => {
     ).rejects.toMatchObject({ status: 403 });
     await expect(
       svc.writeFile(companyId, { path: ".gitignore", content: "*" }, "agent"),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      svc.writeFile(companyId, { path: ".paperclip-vault.json", content: "{}" }, "agent"),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
       svc.readFile(companyId, "../escape.md", "agent"),

@@ -3322,6 +3322,7 @@ export function buildAgentIdentityEnv(identity?: AgentRuntimeIdentity): Record<s
 export function buildPaperclipEnv(agent: {
   id: string;
   companyId: string;
+  companyName?: string | null;
 }, identity?: AgentRuntimeIdentity): Record<string, string> {
   const resolveHostForUrl = (rawHost: string): string => {
     const host = rawHost.trim();
@@ -3351,7 +3352,9 @@ export function buildPaperclipEnv(agent: {
   // fork 31erGER: expose the company's Obsidian-compatible shared Vault folder and API.
   vars.PAPERCLIP_VAULT_API = `${apiUrl.replace(/\/+$/, "")}/api/companies/${encodeURIComponent(agent.companyId)}/vault`;
   try {
-    vars.PAPERCLIP_VAULT_DIR = resolveCompanyVaultDir(agent.companyId);
+    vars.PAPERCLIP_VAULT_DIR = resolveCompanyVaultDir(agent.companyId, {
+      companyName: agent.companyName,
+    });
   } catch {
     // non-standard companyId in synthetic tests; skip local vault path
   }
