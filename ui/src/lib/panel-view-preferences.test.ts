@@ -2,11 +2,14 @@
 // fork 31erGER: tests for persisted Tasks (list/board) and Agents (list/org) view preferences.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY,
   agentsViewStorageKey,
   hasSavedAgentsViewMode,
   loadAgentsViewMode,
+  loadRunQueueShowHeartbeats,
   loadTaskLayoutMode,
   saveAgentsViewMode,
+  saveRunQueueShowHeartbeats,
   saveTaskLayoutMode,
   taskLayoutStorageKey,
 } from "./panel-view-preferences";
@@ -69,8 +72,25 @@ describe("panel-view-preferences", () => {
     };
     expect(() => saveTaskLayoutMode("comp-a", "board", brokenStorage)).not.toThrow();
     expect(() => saveAgentsViewMode("comp-a", "org", brokenStorage)).not.toThrow();
+    expect(() => saveRunQueueShowHeartbeats(false, brokenStorage)).not.toThrow();
     expect(loadTaskLayoutMode("comp-a", "list", brokenStorage)).toBe("list");
     expect(loadAgentsViewMode("comp-a", "org", brokenStorage)).toBe("org");
     expect(hasSavedAgentsViewMode("comp-a", brokenStorage)).toBe(false);
+    expect(loadRunQueueShowHeartbeats(true, brokenStorage)).toBe(true);
+  });
+
+  it("remembers Run Queue heartbeats visibility across visits and ignores corrupt data", () => {
+    expect(loadRunQueueShowHeartbeats()).toBe(true);
+    expect(loadRunQueueShowHeartbeats(false)).toBe(false);
+
+    saveRunQueueShowHeartbeats(false);
+    expect(loadRunQueueShowHeartbeats()).toBe(false);
+
+    saveRunQueueShowHeartbeats(true);
+    expect(loadRunQueueShowHeartbeats()).toBe(true);
+
+    localStorage.setItem(RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY, "invalid");
+    expect(loadRunQueueShowHeartbeats(true)).toBe(true);
+    expect(loadRunQueueShowHeartbeats(false)).toBe(false);
   });
 });

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   ArrowDown,
   ArrowUpRight,
   Building2,
@@ -45,10 +46,15 @@ import { AgentStatusDot } from "@/components/AgentStatusIndicator";
 import { RunQueuePauseControl } from "@/components/RunQueuePauseControl";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useToastActions } from "@/context/ToastContext";
 import { useDeploymentProfile } from "@/hooks/useDeploymentProfile";
+import {
+  loadRunQueueShowHeartbeats,
+  saveRunQueueShowHeartbeats,
+} from "@/lib/panel-view-preferences";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   buildQueuedMessageItems,
@@ -240,10 +246,11 @@ function SlotCard({
   const item = slot.item;
 
   if (!item) {
+    const isHiddenHeartbeat = Boolean(slot.hiddenHeartbeat);
     return (
       <div
         data-testid={`queue-slot-${slot.key}`}
-        data-slot-state="available"
+        data-slot-state={isHiddenHeartbeat ? "hidden-heartbeat" : "available"}
         className={cn(
           "flex min-h-32 flex-col justify-between rounded-xl border border-dashed p-4 transition-colors",
           isExpress ? "border-border bg-muted/15" : "border-border/80 bg-muted/10",
@@ -259,13 +266,15 @@ function SlotCard({
             <span>{slot.label}</span>
           </span>
           <Badge variant="outline" className="text-(length:--text-micro) text-muted-foreground">
-            Available
+            {isHiddenHeartbeat ? "Busy" : "Available"}
           </Badge>
         </div>
         <p className="mt-4 text-xs text-muted-foreground">
-          {isExpress
-            ? "Reserved for direct coordinator chat & promoted messages."
-            : "Ready for the next queued task."}
+          {isHiddenHeartbeat
+            ? "Occupied by a hidden heartbeat."
+            : isExpress
+              ? "Reserved for direct coordinator chat & promoted messages."
+              : "Ready for the next queued task."}
         </p>
       </div>
     );
@@ -718,6 +727,15 @@ export function RunQueue() {
   const [messageBusyKey, setMessageBusyKey] = useState<string | null>(null);
   const [expandedMetaIds, setExpandedMetaIds] = useState<Set<string>>(() => new Set());
   const [expandAllMeta, setExpandAllMeta] = useState(false);
+  // fork 31erGER: persisted toggle to show or hide heartbeat runs in the Run Queue panel.
+  const [showHeartbeats, setShowHeartbeats] = useState<boolean>(() =>
+    loadRunQueueShowHeartbeats(true),
+  );
+
+  const handleToggleShowHeartbeats = (nextShow: boolean) => {
+    setShowHeartbeats(nextShow);
+    saveRunQueueShowHeartbeats(nextShow);
+  };
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Queue" }]);
@@ -941,6 +959,7 @@ export function RunQueue() {
         commentsById,
         effectiveLimit,
         scopeCompanyId: scope === "company" ? selectedCompanyId : null,
+        showHeartbeats,
       }),
     [
       queriedCompanies,
@@ -952,6 +971,7 @@ export function RunQueue() {
       effectiveLimit,
       scope,
       selectedCompanyId,
+      showHeartbeats,
     ],
   );
 
@@ -1235,6 +1255,31 @@ export function RunQueue() {
             </div>
           ) : null}
 
+          {/* fork 31erGER: toggle visibility of standalone/scheduled heartbeat runs */}
+          <label
+            htmlFor="queue-show-heartbeats-toggle"
+            className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground shadow-xs transition-colors hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
+          >
+            <Activity className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>Heartbeats</span>
+            {view.totalHeartbeatCount > 0 ? (
+              <Badge
+                variant="secondary"
+                data-testid="queue-heartbeats-count"
+                className="px-1.5 text-(length:--text-micro) tabular-nums"
+              >
+                {view.totalHeartbeatCount}
+              </Badge>
+            ) : null}
+            <ToggleSwitch
+              id="queue-show-heartbeats-toggle"
+              checked={showHeartbeats}
+              onCheckedChange={handleToggleShowHeartbeats}
+              aria-label="Show heartbeats"
+              data-testid="queue-toggle-heartbeats"
+            />
+          </label>
+
           <Button
             type="button"
             variant="outline"
@@ -1342,6 +1387,15 @@ export function RunQueue() {
               {view.maxWithExpress !== null ? `of ${view.maxWithExpress} max` : "active"}
             </span>
           </div>
+          {view.hiddenRunningHeartbeatCount > 0 ? (
+            <div
+              data-testid="queue-running-hidden-heartbeats"
+              className="mt-0.5 text-xs text-muted-foreground"
+            >
+              +{view.hiddenRunningHeartbeatCount}{" "}
+              {view.hiddenRunningHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden
+            </div>
+          ) : null}
         </div>
         <div className="rounded-xl border border-border bg-card px-4 py-3">
           <div className="text-xs text-muted-foreground">Queued messages</div>
@@ -1370,6 +1424,15 @@ export function RunQueue() {
               {view.queued.length === 1 ? "run waiting" : "runs waiting"}
             </span>
           </div>
+          {view.hiddenQueuedHeartbeatCount > 0 ? (
+            <div
+              data-testid="queue-waiting-hidden-heartbeats"
+              className="mt-0.5 text-xs text-muted-foreground"
+            >
+              +{view.hiddenQueuedHeartbeatCount}{" "}
+              {view.hiddenQueuedHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden
+            </div>
+          ) : null}
         </div>
         <div className="rounded-xl border border-border bg-card px-4 py-3">
           <div className="text-xs text-muted-foreground">Dispatch order</div>
@@ -1386,9 +1449,18 @@ export function RunQueue() {
           <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
             Active Inference Slots
           </h2>
-          {view.effectiveLimit !== null ? (
+          {view.effectiveLimit !== null || view.hiddenRunningHeartbeatCount > 0 ? (
             <span className="text-xs text-muted-foreground">
-              Worker limit: {view.effectiveLimit} · Express reserve: +1
+              {[
+                view.effectiveLimit !== null
+                  ? `Worker limit: ${view.effectiveLimit} · Express reserve: +1`
+                  : null,
+                view.hiddenRunningHeartbeatCount > 0
+                  ? `${view.hiddenRunningHeartbeatCount} ${view.hiddenRunningHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           ) : null}
         </div>
@@ -1474,8 +1546,10 @@ export function RunQueue() {
                 ? "Pausing queue · new runs held"
                 : "Execution paused · press Play to resume queued runs"
               : view.queued.length > 0
-                ? `${view.queued.length} queued runs · next free slot picks #1`
-                : "Run queue clear"}
+                ? `${view.queued.length} queued ${view.queued.length === 1 ? "run" : "runs"}${view.hiddenQueuedHeartbeatCount > 0 ? ` (+${view.hiddenQueuedHeartbeatCount} ${view.hiddenQueuedHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden)` : ""} · next free slot picks #1`
+                : view.hiddenQueuedHeartbeatCount > 0
+                  ? `${view.hiddenQueuedHeartbeatCount} queued ${view.hiddenQueuedHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden`
+                  : "Run queue clear"}
           </span>
         </span>
         <div className="h-px flex-1 bg-border" />
@@ -1484,12 +1558,23 @@ export function RunQueue() {
       {/* Ordered Waiting Run Queue */}
       <section aria-label="Waiting queue" className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-            Waiting Run Queue ({view.queued.length})
+          <h2
+            data-testid="queue-waiting-heading"
+            className="text-sm font-semibold uppercase tracking-wide text-muted-foreground"
+          >
+            Waiting Run Queue ({view.queued.length}
+            {!showHeartbeats ? " · filtered" : ""})
           </h2>
-          {view.queued.length > 0 ? (
+          {view.queued.length > 0 || view.hiddenQueuedHeartbeatCount > 0 ? (
             <span className="text-xs text-muted-foreground">
-              Ordered by priority tier, then oldest first
+              {[
+                view.queued.length > 0 ? "Ordered by priority tier, then oldest first" : null,
+                view.hiddenQueuedHeartbeatCount > 0
+                  ? `${view.hiddenQueuedHeartbeatCount} ${view.hiddenQueuedHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           ) : null}
         </div>
@@ -1500,12 +1585,30 @@ export function RunQueue() {
             className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/10 px-6 py-10 text-center"
           >
             <CheckCircle2 className="size-6 text-muted-foreground" aria-hidden="true" />
-            <p className="text-sm font-medium text-foreground">No runs waiting in queue</p>
-            <p className="max-w-md text-xs text-muted-foreground">
-              {view.running.length > 0
-                ? "Active inference slots are currently executing. Any new tasks will line up here in priority order."
-                : "All inference slots are free. New chats and tasks will start immediately."}
+            <p className="text-sm font-medium text-foreground">
+              {view.hiddenQueuedHeartbeatCount > 0
+                ? "No non-heartbeat runs waiting in queue"
+                : "No runs waiting in queue"}
             </p>
+            <p className="max-w-md text-xs text-muted-foreground">
+              {view.hiddenQueuedHeartbeatCount > 0
+                ? `${view.hiddenQueuedHeartbeatCount} queued ${view.hiddenQueuedHeartbeatCount === 1 ? "heartbeat is" : "heartbeats are"} currently hidden.`
+                : view.running.length > 0 || view.hiddenRunningHeartbeatCount > 0
+                  ? "Active inference slots are currently executing. Any new tasks will line up here in priority order."
+                  : "All inference slots are free. New chats and tasks will start immediately."}
+            </p>
+            {view.hiddenQueuedHeartbeatCount > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleToggleShowHeartbeats(true)}
+                data-testid="queue-empty-show-heartbeats"
+                className="mt-1"
+              >
+                Show heartbeats
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div data-testid="queue-waiting-list" className="flex flex-col gap-2">

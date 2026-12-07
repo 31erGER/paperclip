@@ -11,7 +11,9 @@ import {
   buildQueuedMessageItems,
   buildRunQueueView,
   formatQueueDuration,
+  isHeartbeatQueueRun,
 } from "@/lib/run-queue-view";
+import { RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY } from "@/lib/panel-view-preferences";
 
 vi.mock("@/lib/router", async () => {
   const rr = await vi.importActual<typeof import("react-router-dom")>("react-router-dom");
@@ -316,6 +318,106 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     expect(formatQueueDuration("2026-01-01T00:55:45Z", base)).toBe("4m 15s");
     expect(formatQueueDuration("2025-12-31T23:45:00Z", base)).toBe("1h 15m");
   });
+
+  it("filters standalone and timer heartbeats when showHeartbeats is false while keeping true slot occupancy and queue positions", () => {
+    expect(isHeartbeatQueueRun({ location: "run", invocationSource: "timer" })).toBe(true);
+    expect(isHeartbeatQueueRun({ location: "run", invocationSource: "on_demand" })).toBe(true);
+    expect(isHeartbeatQueueRun({ location: "task", invocationSource: "timer" })).toBe(true);
+    expect(isHeartbeatQueueRun({ location: "task", invocationSource: "assignment" })).toBe(false);
+    expect(isHeartbeatQueueRun({ location: "chat", invocationSource: "on_demand" })).toBe(false);
+
+    const commonInput = {
+      companies: [companyAlpha],
+      runsByCompanyId: new Map([
+        [
+          companyAlpha.id,
+          [
+            makeRun({
+              id: "r-hb-running",
+              status: "running",
+              invocationSource: "timer",
+              triggerDetail: "system",
+              agentId: engAgent.id,
+              agentName: engAgent.name,
+              issueId: null,
+              startedAt: "2026-01-01T00:00:00Z",
+            }),
+            makeRun({
+              id: "r-ceo-chat",
+              status: "running",
+              invocationSource: "on_demand",
+              triggerDetail: "manual",
+              agentId: ceoAgent.id,
+              agentName: ceoAgent.name,
+              issueId: "chat-ceo",
+              startedAt: "2026-01-01T00:01:00Z",
+            }),
+            makeRun({
+              id: "r-hb-queued",
+              status: "queued",
+              invocationSource: "timer",
+              triggerDetail: "system",
+              startedAt: null,
+              createdAt: "2026-01-01T00:01:00Z",
+              agentId: engAgent.id,
+              agentName: engAgent.name,
+              issueId: null,
+            }),
+            makeRun({
+              id: "r-task-queued",
+              status: "queued",
+              invocationSource: "assignment",
+              startedAt: null,
+              createdAt: "2026-01-01T00:02:00Z",
+              agentId: engAgent.id,
+              agentName: engAgent.name,
+              issueId: "issue-2",
+            }),
+          ],
+        ],
+      ]),
+      agentsByCompanyId: new Map([[companyAlpha.id, [ceoAgent, engAgent]]]),
+      chatsByCompanyId: new Map([
+        [companyAlpha.id, [{ id: "chat-ceo", conversationAgentId: ceoAgent.id }]],
+      ]),
+      issuesById: new Map([
+        ["issue-2", { id: "issue-2", identifier: "ALP-2", title: "Write tests" }],
+      ]),
+      effectiveLimit: 1,
+    };
+
+    const shown = buildRunQueueView({ ...commonInput, showHeartbeats: true });
+    expect(shown.totalHeartbeatCount).toBe(2);
+    expect(shown.hiddenHeartbeatCount).toBe(0);
+    expect(shown.running.map((r) => r.id)).toEqual(["r-hb-running", "r-ceo-chat"]);
+    expect(shown.queued.map((r) => r.id)).toEqual(["r-hb-queued", "r-task-queued"]);
+
+    const hidden = buildRunQueueView({ ...commonInput, showHeartbeats: false });
+    expect(hidden.totalHeartbeatCount).toBe(2);
+    expect(hidden.hiddenRunningHeartbeatCount).toBe(1);
+    expect(hidden.hiddenQueuedHeartbeatCount).toBe(1);
+    expect(hidden.hiddenHeartbeatCount).toBe(2);
+    expect(hidden.running.map((r) => r.id)).toEqual(["r-ceo-chat"]);
+    expect(hidden.queued.map((r) => r.id)).toEqual(["r-task-queued"]);
+    // Real backend dispatch position (#2 behind the hidden #1 heartbeat) is preserved.
+    expect(hidden.queued[0]?.queuePosition).toBe(2);
+    // Worker slot 1 stays truthfully marked as occupied by a hidden heartbeat, while Express keeps CEO chat.
+    expect(hidden.slots).toHaveLength(2);
+    expect(hidden.slots[0]?.kind).toBe("worker");
+    expect(hidden.slots[0]?.item).toBeNull();
+    expect(hidden.slots[0]?.hiddenHeartbeat).toBe(true);
+    expect(hidden.slots[1]?.kind).toBe("express");
+    expect(hidden.slots[1]?.item?.id).toBe("r-ceo-chat");
+
+    // Unlimited capacity hides heartbeat slots cleanly without leaving busy placeholders.
+    const unlimitedHidden = buildRunQueueView({
+      ...commonInput,
+      effectiveLimit: null,
+      showHeartbeats: false,
+    });
+    expect(unlimitedHidden.slots).toHaveLength(1);
+    expect(unlimitedHidden.slots[0]?.item?.id).toBe("r-ceo-chat");
+  });
 });
 
 describe("RunQueue page", () => {
@@ -324,6 +426,7 @@ describe("RunQueue page", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    localStorage.clear();
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -424,6 +527,7 @@ describe("RunQueue page", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    localStorage.clear();
     vi.unstubAllGlobals();
   });
 
@@ -603,5 +707,133 @@ describe("RunQueue page", () => {
     expect(mocks.updateRunQueuePause).toHaveBeenCalledWith({ paused: false });
     expect(container.querySelector('[data-testid="queue-pause-toggle"]')?.getAttribute("data-pause-state")).toBe("running");
     expect(container.querySelector('[data-testid="queue-pause-banner"]')).toBeNull();
+  });
+
+  it("toggles displaying or hiding heartbeat runs and persists the preference", async () => {
+    mocks.liveRunsForCompany.mockImplementation(async (companyId: string) => {
+      if (companyId === companyAlpha.id) {
+        return [
+          makeRun({
+            id: "r-hb-active",
+            status: "running",
+            invocationSource: "timer",
+            triggerDetail: "system",
+            agentId: engAgent.id,
+            agentName: engAgent.name,
+            issueId: null,
+          }),
+          makeRun({
+            id: "r-hb-queued",
+            status: "queued",
+            invocationSource: "timer",
+            triggerDetail: "system",
+            startedAt: null,
+            createdAt: "2026-01-01T00:01:00Z",
+            agentId: ceoAgent.id,
+            agentName: ceoAgent.name,
+            issueId: null,
+          }),
+        ];
+      }
+      return [];
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <RunQueue />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="queue-toggle-heartbeats"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelector('[data-testid="queue-heartbeats-count"]')?.textContent).toBe("2");
+    expect(container.querySelector('[data-testid="queue-running-count"]')?.textContent).toBe("1");
+    expect(container.querySelector('[data-testid="queue-waiting-count"]')?.textContent).toBe("1");
+    expect(container.querySelector('[data-testid="queue-waiting-heading"]')?.textContent).toBe(
+      "Waiting Run Queue (1)",
+    );
+    expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="queue-slot-worker-1"]')?.getAttribute("data-slot-state")).toBe("occupied");
+
+    // Hide heartbeats
+    await act(async () => {
+      toggle?.click();
+    });
+
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY)).toBe("false");
+    expect(container.querySelector('[data-testid="queue-running-count"]')?.textContent).toBe("0");
+    expect(container.querySelector('[data-testid="queue-waiting-count"]')?.textContent).toBe("0");
+    expect(container.querySelector('[data-testid="queue-waiting-heading"]')?.textContent).toBe(
+      "Waiting Run Queue (0 · filtered)",
+    );
+    expect(container.querySelector('[data-testid="queue-running-hidden-heartbeats"]')?.textContent).toContain("+1 heartbeat hidden");
+    expect(container.querySelector('[data-testid="queue-waiting-hidden-heartbeats"]')?.textContent).toContain("+1 heartbeat hidden");
+    expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).toBeNull();
+    const workerSlot = container.querySelector('[data-testid="queue-slot-worker-1"]');
+    expect(workerSlot?.getAttribute("data-slot-state")).toBe("hidden-heartbeat");
+    expect(workerSlot?.textContent).toContain("Occupied by a hidden heartbeat.");
+
+    // Empty waiting queue offers a one-click button to show heartbeats again
+    const emptyShowBtn = container.querySelector<HTMLButtonElement>('[data-testid="queue-empty-show-heartbeats"]');
+    expect(emptyShowBtn).not.toBeNull();
+
+    // Unmount and remount to confirm preference persisted across navigation
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const secondQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={secondQueryClient}>
+          <MemoryRouter>
+            <RunQueue />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="queue-toggle-heartbeats"]')?.getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).toBeNull();
+
+    // Clicking "Show heartbeats" inside the empty state restores heartbeats
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="queue-empty-show-heartbeats"]')?.click();
+    });
+
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="queue-toggle-heartbeats"]')?.getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(container.querySelector('[data-testid="queue-waiting-heading"]')?.textContent).toBe(
+      "Waiting Run Queue (1)",
+    );
+    expect(localStorage.getItem(RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY)).toBe("true");
+    expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="queue-slot-worker-1"]')?.getAttribute("data-slot-state")).toBe("occupied");
+
+    // Clicking the surrounding label also toggles cleanly without double-firing
+    const labelEl = container.querySelector<HTMLLabelElement>('label[for="queue-show-heartbeats-toggle"]');
+    expect(labelEl).not.toBeNull();
+    await act(async () => {
+      labelEl?.click();
+    });
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="queue-toggle-heartbeats"]')?.getAttribute("aria-checked"),
+    ).toBe("false");
   });
 });

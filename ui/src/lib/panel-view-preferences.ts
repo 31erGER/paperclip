@@ -1,6 +1,7 @@
 // fork 31erGER: persist panel layout/view preferences in localStorage so Paperclip
-// remembers Tasks row vs kanban ("list" | "board") and Agents row vs organigram
-// canvas ("list" | "org") across navigation, reloads, and company switches.
+// remembers Tasks row vs kanban ("list" | "board"), Agents row vs organigram
+// canvas ("list" | "org"), and Run Queue heartbeats visibility across navigation,
+// reloads, and company switches.
 
 export type TaskLayoutMode = "list" | "board";
 export type AgentsViewMode = "list" | "org";
@@ -110,5 +111,38 @@ export function saveAgentsViewMode(
     storage.setItem(agentsViewStorageKey(null), mode);
   } catch {
     // Storage denial must not block switching the active view.
+  }
+}
+
+// fork 31erGER: persist Run Queue heartbeats visibility (instance-wide preference).
+export const RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY =
+  "paperclip:run-queue-show-heartbeats:v1";
+
+export function loadRunQueueShowHeartbeats(
+  fallback = true,
+  storage: ViewStorage | null = browserStorage(),
+): boolean {
+  const stored = readValidValue(
+    storage,
+    RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY,
+    ["true", "false"],
+  );
+  if (stored === "true") return true;
+  if (stored === "false") return false;
+  return fallback;
+}
+
+export function saveRunQueueShowHeartbeats(
+  showHeartbeats: boolean,
+  storage: ViewStorage | null = browserStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(
+      RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY,
+      showHeartbeats ? "true" : "false",
+    );
+  } catch {
+    // Storage denial must not block toggling heartbeats visibility.
   }
 }

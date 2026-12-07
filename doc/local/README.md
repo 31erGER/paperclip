@@ -92,6 +92,13 @@ sequentially without flooding the local server.
   tool call and pause at the RPC boundary before the next step, while queued
   runs and messages wait) or **Finish current task, hold next** (active runs
   finish cleanly while queued runs and next messages wait until you press Play).
+- **Heartbeats toggle (top of `/queue`)**: Use the **Heartbeats** switch in the
+  Queue header to display or hide standalone and timer-scheduled heartbeat runs
+  (persisted in `localStorage` across navigation and reloads). When heartbeats
+  are hidden, task and chat runs remain visible with their real queue positions,
+  any fixed slot occupied by a hidden heartbeat shows as busy rather than
+  available, and hidden counts stay visible with a one-click **Show heartbeats**
+  restore button when the visible queue is empty.
 - **Remembered panel view modes**: Paperclip persists your chosen view mode in
   `localStorage` per company (with last-used fallback for new companies):
   **Tasks** remembers **List (row)** vs **Kanban (board)** mode, and the

@@ -57,6 +57,8 @@ export interface QueueRunItem {
   issueIdentifier: string | null;
   issueTitle: string | null;
   location: "chat" | "task" | "run";
+  /** True for standalone or timer-triggered heartbeat runs (no chat or task). */
+  isHeartbeat: boolean;
   href: string;
   priorityTier: QueuePriorityTier;
   priorityMeta: QueuePriorityMeta;
@@ -115,6 +117,8 @@ export interface VisualQueueSlot {
   label: string;
   kind: "worker" | "express";
   item: QueueRunItem | null;
+  /** True when a hidden heartbeat run currently occupies this fixed slot. */
+  hiddenHeartbeat?: boolean;
 }
 
 export interface RunQueueViewModel {
@@ -124,6 +128,18 @@ export interface RunQueueViewModel {
   effectiveLimit: number | null;
   maxWithExpress: number | null;
   activeCompanyCount: number;
+  totalHeartbeatCount: number;
+  hiddenRunningHeartbeatCount: number;
+  hiddenQueuedHeartbeatCount: number;
+  hiddenHeartbeatCount: number;
+}
+
+// fork 31erGER: classify standalone/scheduled heartbeat runs so the Run Queue
+// panel can display or hide them independently from chat and task runs.
+export function isHeartbeatQueueRun(
+  item: Pick<QueueRunItem, "location" | "invocationSource">,
+): boolean {
+  return item.location === "run" || item.invocationSource === "timer";
 }
 
 export function inferQueuePriorityTier(
@@ -185,13 +201,15 @@ export function buildRunQueueView(input: {
   commentsById?: ReadonlyMap<string, Pick<IssueComment, "id" | "body" | "createdAt">>;
   effectiveLimit: number | null;
   scopeCompanyId?: string | null;
+  showHeartbeats?: boolean;
 }): RunQueueViewModel {
+  const showHeartbeats = input.showHeartbeats ?? true;
   const targetCompanies = input.scopeCompanyId
     ? input.companies.filter((company) => company.id === input.scopeCompanyId)
     : input.companies;
 
-  const running: QueueRunItem[] = [];
-  const queued: QueueRunItem[] = [];
+  const allRunning: QueueRunItem[] = [];
+  const allQueued: QueueRunItem[] = [];
   const companiesWithActivity = new Set<string>();
 
   for (const company of targetCompanies) {
@@ -221,6 +239,10 @@ export function buildRunQueueView(input: {
       const issue = run.issueId ? input.issuesById.get(run.issueId) ?? null : null;
       const priorityTier = inferQueuePriorityTier(run, agent, isChat);
       const isActuallyRunning = run.status === "running" && !isWaitingToStart(run);
+      const isHeartbeat = isHeartbeatQueueRun({
+        location,
+        invocationSource: run.invocationSource,
+      });
       const triggerCommentId = run.contextWakeCommentId ?? run.contextCommentId ?? null;
       const triggerComment = triggerCommentId ? input.commentsById?.get(triggerCommentId) ?? null : null;
 
@@ -237,6 +259,7 @@ export function buildRunQueueView(input: {
         issueIdentifier: issue?.identifier ?? null,
         issueTitle: issue?.title ?? null,
         location,
+        isHeartbeat,
         href: buildItemHref(company.issuePrefix, location, run, agent),
         priorityTier,
         priorityMeta: QUEUE_PRIORITY_META[priorityTier],
@@ -263,30 +286,50 @@ export function buildRunQueueView(input: {
       };
 
       if (isActuallyRunning) {
-        running.push(item);
+        allRunning.push(item);
       } else {
-        queued.push(item);
+        allQueued.push(item);
       }
     }
   }
 
   // Running items sorted by start time (oldest active first).
-  running.sort((a, b) => parseIsoMs(a.startedAt ?? a.createdAt) - parseIsoMs(b.startedAt ?? b.createdAt));
+  allRunning.sort((a, b) => parseIsoMs(a.startedAt ?? a.createdAt) - parseIsoMs(b.startedAt ?? b.createdAt));
 
   // Queued items sorted strictly in backend dispatch order: priority tier ASC, createdAt ASC.
-  queued.sort((a, b) => {
+  // Assign real dispatch positions before applying the display-only heartbeats filter.
+  allQueued.sort((a, b) => {
     if (a.priorityTier !== b.priorityTier) return a.priorityTier - b.priorityTier;
     return parseIsoMs(a.createdAt) - parseIsoMs(b.createdAt);
   });
-  for (let i = 0; i < queued.length; i += 1) {
-    queued[i]!.queuePosition = i + 1;
+  for (let i = 0; i < allQueued.length; i += 1) {
+    allQueued[i]!.queuePosition = i + 1;
   }
 
-  const slots = buildVisualSlots(running, input.effectiveLimit);
+  let runningHeartbeatCount = 0;
+  for (const item of allRunning) {
+    if (item.isHeartbeat) runningHeartbeatCount += 1;
+  }
+  let queuedHeartbeatCount = 0;
+  for (const item of allQueued) {
+    if (item.isHeartbeat) queuedHeartbeatCount += 1;
+  }
+
+  const running = showHeartbeats
+    ? allRunning
+    : allRunning.filter((item) => !item.isHeartbeat);
+  const queued = showHeartbeats
+    ? allQueued
+    : allQueued.filter((item) => !item.isHeartbeat);
+
+  const slots = buildVisualSlots(allRunning, input.effectiveLimit, showHeartbeats);
   const maxWithExpress =
     input.effectiveLimit === null
       ? null
       : input.effectiveLimit + EXPRESS_STEERING_EXTRA_SLOTS;
+
+  const hiddenRunningHeartbeatCount = showHeartbeats ? 0 : runningHeartbeatCount;
+  const hiddenQueuedHeartbeatCount = showHeartbeats ? 0 : queuedHeartbeatCount;
 
   return {
     running,
@@ -295,6 +338,10 @@ export function buildRunQueueView(input: {
     effectiveLimit: input.effectiveLimit,
     maxWithExpress,
     activeCompanyCount: companiesWithActivity.size,
+    totalHeartbeatCount: runningHeartbeatCount + queuedHeartbeatCount,
+    hiddenRunningHeartbeatCount,
+    hiddenQueuedHeartbeatCount,
+    hiddenHeartbeatCount: hiddenRunningHeartbeatCount + hiddenQueuedHeartbeatCount,
   };
 }
 
@@ -396,12 +443,16 @@ export function buildQueuedMessageItems(input: {
 function buildVisualSlots(
   running: readonly QueueRunItem[],
   effectiveLimit: number | null,
+  showHeartbeats: boolean,
 ): VisualQueueSlot[] {
   if (effectiveLimit === null) {
-    if (running.length === 0) {
+    const visibleRunning = showHeartbeats
+      ? running
+      : running.filter((item) => !item.isHeartbeat);
+    if (visibleRunning.length === 0) {
       return [{ key: "worker-1", label: "Slot 1", kind: "worker", item: null }];
     }
-    return running.map((item, idx) => ({
+    return visibleRunning.map((item, idx) => ({
       key: `worker-${idx + 1}`,
       label: `Slot ${idx + 1}`,
       kind: "worker" as const,
@@ -433,21 +484,36 @@ function buildVisualSlots(
   const cappedWorkerSlots = Math.min(visualWorkerCount, 8);
   const slots: VisualQueueSlot[] = [];
 
+  const maskSlotItem = (item: QueueRunItem | null): Pick<VisualQueueSlot, "item" | "hiddenHeartbeat"> => {
+    if (!showHeartbeats && item?.isHeartbeat) {
+      return { item: null, hiddenHeartbeat: true };
+    }
+    return { item };
+  };
+
   for (let i = 0; i < cappedWorkerSlots; i += 1) {
+    const rawItem = workerItems[i] ?? null;
+    if (!showHeartbeats && i >= effectiveLimit && rawItem?.isHeartbeat) {
+      continue;
+    }
     slots.push({
       key: `worker-${i + 1}`,
       label: `Worker slot ${i + 1}`,
       kind: "worker",
-      item: workerItems[i] ?? null,
+      ...maskSlotItem(rawItem),
     });
   }
 
   for (let i = cappedWorkerSlots; i < workerItems.length; i += 1) {
+    const rawItem = workerItems[i]!;
+    if (!showHeartbeats && rawItem.isHeartbeat) {
+      continue;
+    }
     slots.push({
       key: `worker-${i + 1}`,
       label: `Worker slot ${i + 1}`,
       kind: "worker",
-      item: workerItems[i]!,
+      ...maskSlotItem(rawItem),
     });
   }
 
@@ -455,7 +521,7 @@ function buildVisualSlots(
     key: "express-1",
     label: "Express slot (+1)",
     kind: "express",
-    item: expressItem,
+    ...maskSlotItem(expressItem),
   });
 
   return slots;
