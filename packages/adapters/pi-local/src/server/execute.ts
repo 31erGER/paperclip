@@ -61,7 +61,7 @@ import { shellQuote } from "@paperclipai/adapter-utils/ssh";
 import { isPiUnknownSessionError, parsePiJsonl, createPiJsonlParser } from "./parse.js";
 import { createPiStdoutCompactor, resolvePiStdoutLogMode } from "./stdout-compaction.js";
 import { ensurePiModelConfiguredAndAvailable } from "./models.js";
-import { preparePiRuntimeConfig } from "./runtime-config.js";
+import { preparePiRuntimeConfig, resolvePiThinkingLevel } from "./runtime-config.js"; // fork 31erGER
 import { hostPiConfigLinkEnabled } from "./host-agent-config.js"; // fork 31erGER
 import { createPiRpcSession, piRpcSteeringEnabled } from "./live-steering.js"; // fork 31erGER
 import { preparePiPauseGateExtension } from "./pause-extension.js"; // fork 31erGER
@@ -248,7 +248,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const hasCustomPromptTemplate = asString(config.promptTemplate, "").trim().length > 0;
   const command = asString(config.command, "pi");
   const model = asString(config.model, "").trim();
-  const thinking = asString(config.thinking, "").trim();
+  const thinking = resolvePiThinkingLevel(config); // fork 31erGER
   const stdoutLogMode = resolvePiStdoutLogMode(config);
 
   // Parse model into provider and model id
@@ -345,6 +345,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // and the spawned Pi process resolve models against the managed models.json.
   const preparedRuntimeConfig = await preparePiRuntimeConfig({
     env,
+    // Fork 31erGER: enable reasoning_effort forwarding on managed OpenAI-compatible
+    // models (e.g. LM Studio Qwen4 / Qwen3.8) when an explicit thinking level is set.
+    thinking,
+    modelId,
     // Fork 31erGER: host extensions and settings only make sense for a run on
     // this host; a remote target gets a copy of the managed directory.
     ...(executionTargetIsRemote ? { linkHostConfig: false } : {}),

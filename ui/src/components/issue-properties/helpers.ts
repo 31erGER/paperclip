@@ -69,6 +69,16 @@ export const ISSUE_THINKING_EFFORT_OPTIONS = {
     { value: "xhigh", label: "X-High" },
     { value: "max", label: "Max" },
   ],
+  // fork 31erGER: expose full Pi thinking effort levels for per-issue overrides.
+  pi_local: [
+    { value: "", label: "Default" },
+    { value: "off", label: "Off" },
+    { value: "minimal", label: "Minimal" },
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "xhigh", label: "X-High" },
+  ],
 } as const;
 
 export function asRecord(value: unknown): Record<string, unknown> {
@@ -89,12 +99,14 @@ export function thinkingEffortOptionsFor(
 ) {
   if (adapterType === "codex_local") return codexReasoningEffortOptions(model);
   if (adapterType === "opencode_local") return ISSUE_THINKING_EFFORT_OPTIONS.opencode_local;
+  if (adapterType === "pi_local") return ISSUE_THINKING_EFFORT_OPTIONS.pi_local; // fork 31erGER
   return ISSUE_THINKING_EFFORT_OPTIONS.claude_local;
 }
 
 export function thinkingEffortKeyFor(adapterType: string | null | undefined) {
   if (adapterType === "codex_local") return "modelReasoningEffort";
   if (adapterType === "opencode_local") return "variant";
+  if (adapterType === "pi_local") return "thinking"; // fork 31erGER
   return "effort";
 }
 
@@ -104,6 +116,9 @@ export function thinkingEffortValueFor(adapterType: string | null | undefined, a
   }
   if (adapterType === "opencode_local") {
     return String(adapterConfig.variant ?? "");
+  }
+  if (adapterType === "pi_local") {
+    return String(adapterConfig.thinking ?? adapterConfig.piThinkingLevel ?? adapterConfig.effort ?? ""); // fork 31erGER
   }
   return String(adapterConfig.effort ?? "");
 }

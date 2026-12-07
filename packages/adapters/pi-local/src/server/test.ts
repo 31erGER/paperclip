@@ -21,6 +21,7 @@ import {
   describeAdapterExecutionTarget,
   resolveAdapterExecutionTargetCwd,
 } from "@paperclipai/adapter-utils/execution-target";
+import { resolvePiThinkingLevel } from "./runtime-config.js"; // fork 31erGER
 import { discoverPiModelsCached } from "./models.js";
 import { parsePiJsonl } from "./parse.js";
 import { SANDBOX_INSTALL_COMMAND } from "../index.js";
@@ -249,7 +250,7 @@ export async function testEnvironment(
     const modelId = configuredModel.includes("/")
       ? configuredModel.slice(configuredModel.indexOf("/") + 1)
       : configuredModel;
-    const thinking = asString(config.thinking, "").trim();
+    const thinking = resolvePiThinkingLevel(config); // fork 31erGER
     const extraArgs = (() => {
       const fromExtraArgs = asStringArray(config.extraArgs);
       if (fromExtraArgs.length > 0) return fromExtraArgs;

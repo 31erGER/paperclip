@@ -110,6 +110,13 @@ sequentially without flooding the local server.
    `http://localhost:1234/v1`, no key), save, choose the model, Connect.
    Later agents: Agents → Add agent → Pi with the **Local** model source.
    See `doc/connections/AI-CONNECTIONS.md` for the connection details.
+4. **Thinking / effort forwarding**: When an agent (or issue override) selects
+   a thinking effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`),
+   `pi_local` automatically marks the managed OpenAI-compatible `models.json`
+   entry with `reasoning: true`, `compat.supportsReasoningEffort: true`, and a
+   `thinkingLevelMap` (`off → "none"`, `xhigh/max → "xhigh"`) so Pi sends
+   `reasoning_effort` directly to LM Studio / llama.cpp (e.g. `qwen/qwen4-35b-a3b`,
+   `qwen/qwen3.8-27b`).
 
 ## Pi extensions
 

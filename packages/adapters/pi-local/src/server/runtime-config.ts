@@ -4,6 +4,93 @@ import os from "node:os";
 import path from "node:path";
 import { hostPiConfigLinkEnabled, linkHostPiAgentConfig, resolveHostPiAgentDir } from "./host-agent-config.js";
 
+const OPENAI_COMPAT_REASONING_APIS = new Set([
+  "openai-completions",
+  "openai-responses",
+  "openai-codex-responses",
+]);
+
+// fork 31erGER: default Pi thinking-level mapping for custom OpenAI-compatible
+// providers (e.g. LM Studio, llama.cpp) when an explicit thinking effort is set.
+// Without `reasoning: true` and `thinkingLevelMap`, Pi 1.x defaults `reasoning`
+// to false (dropping `--thinking` entirely), clamps `xhigh`/`max` down to `high`,
+// and omits `reasoning_effort: "none"` when `off` is chosen.
+export const DEFAULT_PI_THINKING_LEVEL_MAP: Readonly<Record<string, string>> = {
+  off: "none",
+  minimal: "minimal",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  max: "xhigh",
+};
+
+export function resolvePiThinkingLevel(config: Record<string, unknown>): string {
+  for (const key of ["thinking", "piThinkingLevel", "effort", "thinkingEffort", "reasoningEffort"]) {
+    const value = config[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
+function enrichProviderModelsForThinking(
+  providers: Record<string, unknown>,
+  thinking: string,
+  targetModelId?: string | null,
+): string[] {
+  const normalizedThinking = thinking.trim();
+  if (!normalizedThinking) return [];
+  const normalizedModelId = targetModelId?.trim() || null;
+  const enrichedIds: string[] = [];
+
+  for (const provider of Object.values(providers)) {
+    if (!isPlainObject(provider)) continue;
+    const providerApi = typeof provider.api === "string" ? provider.api.trim() : "";
+    if (!Array.isArray(provider.models)) continue;
+    for (const model of provider.models) {
+      if (!isPlainObject(model)) continue;
+      const id = typeof model.id === "string" ? model.id.trim() : "";
+      if (!id) continue;
+      if (normalizedModelId && id !== normalizedModelId) continue;
+      const effectiveApi = typeof model.api === "string" && model.api.trim() ? model.api.trim() : providerApi;
+      if (!OPENAI_COMPAT_REASONING_APIS.has(effectiveApi)) continue;
+      // Respect explicit opt-out from provider configuration.
+      if (model.reasoning === false) continue;
+
+      let changed = false;
+      if (model.reasoning === undefined) {
+        model.reasoning = true;
+        changed = true;
+      }
+      if (effectiveApi === "openai-completions") {
+        const existingCompat = isPlainObject(model.compat) ? model.compat : {};
+        if (typeof existingCompat.supportsReasoningEffort !== "boolean") {
+          model.compat = { ...existingCompat, supportsReasoningEffort: true };
+          changed = true;
+        }
+      }
+      const existingMap = isPlainObject(model.thinkingLevelMap) ? model.thinkingLevelMap : {};
+      const mergedMap: Record<string, unknown> = { ...DEFAULT_PI_THINKING_LEVEL_MAP };
+      for (const [level, mapped] of Object.entries(existingMap)) {
+        mergedMap[level] = mapped;
+      }
+      if (
+        !isPlainObject(model.thinkingLevelMap) ||
+        Object.keys(mergedMap).some((key) => !Object.prototype.hasOwnProperty.call(existingMap, key))
+      ) {
+        model.thinkingLevelMap = mergedMap;
+        changed = true;
+      }
+      if (changed) {
+        enrichedIds.push(id);
+      }
+    }
+  }
+  return enrichedIds;
+}
+
 type PreparedPiRuntimeConfig = {
   env: Record<string, string>;
   notes: string[];
@@ -109,6 +196,15 @@ function parseProviderConfig(
 export async function preparePiRuntimeConfig(input: {
   env: Record<string, string>;
   /**
+   * Fork 31erGER: when an explicit Pi thinking level is configured (`off`,
+   * `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), enable `reasoning` and
+   * `thinkingLevelMap` on matching custom OpenAI-compatible models that do not
+   * explicitly declare `reasoning: false`.
+   */
+  thinking?: string | null;
+  /** Optional model ID (without provider prefix) to scope reasoning enrichment. */
+  modelId?: string | null;
+  /**
    * Fork 31erGER: link the operator's own Pi extensions, packages and settings
    * into the managed directory. Only for runs on this host; defaults to the
    * deployment-profile setting (see host-agent-config.ts).
@@ -144,6 +240,11 @@ export async function preparePiRuntimeConfig(input: {
       }
     }
   }
+  const thinking = input.thinking?.trim() ?? "";
+  const enrichedReasoningModels = thinking
+    ? enrichProviderModelsForThinking(providers, thinking, input.modelId)
+    : [];
+
   const agentConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-pi-agent-config-"));
   try {
     await fs.writeFile(
@@ -179,6 +280,9 @@ export async function preparePiRuntimeConfig(input: {
     notes: [
       ...(warning ? [warning] : []),
       `Injected ${Object.keys(providers).length} custom Pi provider(s) from PAPERCLIP_PI_PROVIDERS into a managed models.json: ${Object.keys(providers).join(", ")}.`,
+      ...(enrichedReasoningModels.length > 0
+        ? [`Enabled OpenAI-compatible reasoning_effort mapping for ${enrichedReasoningModels.join(", ")} (thinking=${thinking}).`]
+        : []),
       ...(hostConfigNote ? [hostConfigNote] : []),
     ],
     agentConfigDir,

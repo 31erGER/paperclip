@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { preparePiRuntimeConfig } from "./runtime-config.js";
+import {
+  DEFAULT_PI_THINKING_LEVEL_MAP,
+  preparePiRuntimeConfig,
+  resolvePiThinkingLevel,
+} from "./runtime-config.js";
 
 const cleanupPaths = new Set<string>();
 
@@ -243,5 +247,96 @@ describe("preparePiRuntimeConfig", () => {
     expect(prepared.env.PI_CODING_AGENT_DIR).toBeUndefined();
     expect(prepared.notes).toEqual([]);
     await prepared.cleanup();
+  });
+
+  // fork 31erGER: regression tests for reasoning_effort forwarding on custom OpenAI-compatible models.
+  it("enables reasoning, supportsReasoningEffort, and thinkingLevelMap when thinking is configured", async () => {
+    const prepared = await preparePiRuntimeConfig({
+      env: {
+        PAPERCLIP_PI_PROVIDERS: JSON.stringify({
+          paperclip: {
+            baseUrl: "http://localhost:1234/v1",
+            api: "openai-completions",
+            apiKey: "local-no-auth",
+            models: [{ id: "qwen/qwen4-35b-a3b" }, { id: "qwen/qwen3.8-27b" }],
+          },
+        }),
+      },
+      thinking: "xhigh",
+      modelId: "qwen/qwen4-35b-a3b",
+      linkHostConfig: false,
+    });
+    try {
+      const modelsJson = JSON.parse(
+        await fs.readFile(path.join(prepared.agentConfigDir!, "models.json"), "utf8"),
+      );
+      expect(modelsJson.providers.paperclip.models[0]).toEqual({
+        id: "qwen/qwen4-35b-a3b",
+        reasoning: true,
+        compat: { supportsReasoningEffort: true },
+        thinkingLevelMap: DEFAULT_PI_THINKING_LEVEL_MAP,
+      });
+      // Non-targeted model remains untouched when modelId is scoped.
+      expect(modelsJson.providers.paperclip.models[1]).toEqual({ id: "qwen/qwen3.8-27b" });
+      expect(prepared.notes).toContain(
+        "Enabled OpenAI-compatible reasoning_effort mapping for qwen/qwen4-35b-a3b (thinking=xhigh).",
+      );
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  it("respects explicit reasoning: false and explicit thinkingLevelMap entries", async () => {
+    const prepared = await preparePiRuntimeConfig({
+      env: {
+        PAPERCLIP_PI_PROVIDERS: JSON.stringify({
+          paperclip: {
+            baseUrl: "http://localhost:1234/v1",
+            api: "openai-completions",
+            apiKey: "local-no-auth",
+            models: [
+              { id: "plain-model", reasoning: false },
+              {
+                id: "custom-reasoning",
+                compat: { supportsReasoningEffort: false },
+                thinkingLevelMap: { off: null, high: "ultra" },
+              },
+            ],
+          },
+        }),
+      },
+      thinking: "high",
+      linkHostConfig: false,
+    });
+    try {
+      const modelsJson = JSON.parse(
+        await fs.readFile(path.join(prepared.agentConfigDir!, "models.json"), "utf8"),
+      );
+      expect(modelsJson.providers.paperclip.models[0]).toEqual({
+        id: "plain-model",
+        reasoning: false,
+      });
+      expect(modelsJson.providers.paperclip.models[1]).toEqual({
+        id: "custom-reasoning",
+        reasoning: true,
+        compat: { supportsReasoningEffort: false },
+        thinkingLevelMap: {
+          ...DEFAULT_PI_THINKING_LEVEL_MAP,
+          off: null,
+          high: "ultra",
+        },
+      });
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  it("resolves Pi thinking level across thinking, piThinkingLevel, and effort aliases", () => {
+    expect(resolvePiThinkingLevel({ thinking: "xhigh" })).toBe("xhigh");
+    expect(resolvePiThinkingLevel({ piThinkingLevel: "high" })).toBe("high");
+    expect(resolvePiThinkingLevel({ effort: "low" })).toBe("low");
+    expect(resolvePiThinkingLevel({ thinkingEffort: "medium" })).toBe("medium");
+    expect(resolvePiThinkingLevel({ reasoningEffort: "off" })).toBe("off");
+    expect(resolvePiThinkingLevel({})).toBe("");
   });
 });
