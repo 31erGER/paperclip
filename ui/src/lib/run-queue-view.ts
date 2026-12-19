@@ -1,5 +1,6 @@
 // fork 31erGER: pure view-model builder for the visual cross-company Run Queue page
-// (active inference slots, queued messages, ordered waiting runs, and full metadata).
+// (active inference slots, queued messages, newest-first waiting runs, completed run log,
+// and full metadata).
 import type {
   Agent,
   Company,
@@ -7,6 +8,7 @@ import type {
   Issue,
   IssueComment,
   IssueQueuedCommentQueue,
+  IssueSummary,
 } from "@paperclipai/shared";
 import type { LiveRunForIssue } from "@/api/heartbeats";
 import { isWaitingToStart } from "@/lib/agent-queue-wait";
@@ -134,6 +136,59 @@ export interface RunQueueViewModel {
   hiddenHeartbeatCount: number;
 }
 
+export type DoneQueueRunStatus =
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timed_out"
+  | "interrupted";
+
+const DONE_QUEUE_RUN_STATUS_SET = new Set<string>([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "timed_out",
+  "interrupted",
+]);
+
+export interface DoneQueueRunItem {
+  id: string;
+  companyId: string;
+  companyName: string;
+  companyPrefix: string;
+  status: DoneQueueRunStatus;
+  agentId: string;
+  agentName: string;
+  agent: Agent | null;
+  issueId: string | null;
+  issueIdentifier: string | null;
+  issueTitle: string | null;
+  issueStatus: Issue["status"] | null;
+  location: "chat" | "task" | "run";
+  isHeartbeat: boolean;
+  /** Primary destination: task page, direct chat, or run detail page. */
+  href: string;
+  /** Direct link to the heartbeat run details page. */
+  runHref: string;
+  invocationSource: string;
+  triggerDetail: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  error: string | null;
+  livenessState: HeartbeatRun["livenessState"] | null;
+  livenessReason: string | null;
+  nextAction: string | null;
+  logBytes: number | null;
+}
+
+export interface DoneQueueViewModel {
+  items: DoneQueueRunItem[];
+  totalDoneCount: number;
+  hiddenDoneHeartbeatCount: number;
+}
+
 // fork 31erGER: classify standalone/scheduled heartbeat runs so the Run Queue
 // panel can display or hide them independently from chat and task runs.
 export function isHeartbeatQueueRun(
@@ -165,9 +220,25 @@ function parseIsoMs(iso: string | null | undefined): number {
   return Number.isFinite(ms) ? ms : Number.MAX_SAFE_INTEGER;
 }
 
+function parseIsoMsDesc(iso: string | null | undefined): number {
+  if (!iso) return Number.MIN_SAFE_INTEGER;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : Number.MIN_SAFE_INTEGER;
+}
+
 function toIsoString(value: string | Date | null | undefined): string {
   if (!value) return "";
   return value instanceof Date ? value.toISOString() : value;
+}
+
+function buildRunDetailHref(
+  companyPrefix: string,
+  run: Pick<LiveRunForIssue, "id" | "agentId">,
+  agent: Pick<Agent, "id" | "name" | "urlKey" | "status"> | null,
+): string {
+  const prefix = companyPrefix ? `/${encodeURIComponent(companyPrefix.toUpperCase())}` : "";
+  const ref = agent ? agentRouteRef(agent) : run.agentId;
+  return `${prefix}/agents/${encodeURIComponent(ref)}/runs/${encodeURIComponent(run.id)}`;
 }
 
 function buildItemHref(
@@ -188,8 +259,19 @@ function buildItemHref(
   if (location === "task" && run.issueId) {
     return `${prefix}/issues/${encodeURIComponent(run.issueId)}`;
   }
-  const ref = agent ? agentRouteRef(agent) : run.agentId;
-  return `${prefix}/agents/${encodeURIComponent(ref)}/runs/${encodeURIComponent(run.id)}`;
+  return buildRunDetailHref(companyPrefix, run, agent);
+}
+
+export function resolveRunIssueId(
+  run: Pick<HeartbeatRun, "issueId" | "contextSnapshot">,
+): string | null {
+  if (typeof run.issueId === "string" && run.issueId.trim()) return run.issueId.trim();
+  const ctx = run.contextSnapshot;
+  if (ctx && typeof ctx === "object") {
+    const issueId = (ctx as Record<string, unknown>).issueId;
+    if (typeof issueId === "string" && issueId.trim()) return issueId.trim();
+  }
+  return null;
 }
 
 export function buildRunQueueView(input: {
@@ -319,8 +401,16 @@ export function buildRunQueueView(input: {
     ? allRunning
     : allRunning.filter((item) => !item.isHeartbeat);
   const queued = showHeartbeats
-    ? allQueued
+    ? [...allQueued]
     : allQueued.filter((item) => !item.isHeartbeat);
+
+  // fork 31erGER: display waiting queue newest-first so the latest queued run sits at the top
+  // while preserving each run's true backend dispatch position (#1 = next up).
+  queued.sort((a, b) => {
+    const timeDiff = parseIsoMsDesc(b.createdAt) - parseIsoMsDesc(a.createdAt);
+    if (timeDiff !== 0) return timeDiff;
+    return (b.queuePosition ?? 0) - (a.queuePosition ?? 0);
+  });
 
   const slots = buildVisualSlots(allRunning, input.effectiveLimit, showHeartbeats);
   const maxWithExpress =
@@ -342,6 +432,136 @@ export function buildRunQueueView(input: {
     hiddenRunningHeartbeatCount,
     hiddenQueuedHeartbeatCount,
     hiddenHeartbeatCount: hiddenRunningHeartbeatCount + hiddenQueuedHeartbeatCount,
+  };
+}
+
+export function buildDoneRunItems(input: {
+  companies: readonly Pick<Company, "id" | "name" | "issuePrefix">[];
+  recentRunsByCompanyId: ReadonlyMap<string, readonly HeartbeatRun[]>;
+  agentsByCompanyId: ReadonlyMap<string, readonly Agent[]>;
+  chatsByCompanyId: ReadonlyMap<string, readonly Pick<Issue, "id" | "conversationAgentId">[]>;
+  issuesById: ReadonlyMap<
+    string,
+    Pick<IssueSummary, "id" | "identifier" | "title"> & { status?: Issue["status"] | null }
+  >;
+  excludeRunIds?: ReadonlySet<string>;
+  scopeCompanyId?: string | null;
+  showHeartbeats?: boolean;
+  limit?: number;
+}): DoneQueueViewModel {
+  const showHeartbeats = input.showHeartbeats ?? true;
+  const limit = input.limit ?? 25;
+  const targetCompanies = input.scopeCompanyId
+    ? input.companies.filter((company) => company.id === input.scopeCompanyId)
+    : input.companies;
+
+  const allDone: DoneQueueRunItem[] = [];
+
+  for (const company of targetCompanies) {
+    const runs = input.recentRunsByCompanyId.get(company.id) ?? [];
+    if (runs.length === 0) continue;
+
+    const agentById = new Map(
+      (input.agentsByCompanyId.get(company.id) ?? []).map((agent) => [agent.id, agent]),
+    );
+    const chatIssueByAgent = new Map<string, string>();
+    for (const chat of input.chatsByCompanyId.get(company.id) ?? []) {
+      if (chat.conversationAgentId) chatIssueByAgent.set(chat.conversationAgentId, chat.id);
+    }
+
+    for (const run of runs) {
+      if (!DONE_QUEUE_RUN_STATUS_SET.has(run.status)) continue;
+      if (input.excludeRunIds?.has(run.id)) continue;
+
+      const agent = agentById.get(run.agentId) ?? null;
+      const issueId = run.redacted ? null : resolveRunIssueId(run);
+      const chatIssueId = chatIssueByAgent.get(run.agentId);
+      const isChat = Boolean(issueId && chatIssueId && issueId === chatIssueId);
+      const location: "chat" | "task" | "run" = isChat
+        ? "chat"
+        : issueId
+          ? "task"
+          : "run";
+      const issue = issueId ? input.issuesById.get(issueId) ?? null : null;
+      const isHeartbeat = isHeartbeatQueueRun({
+        location,
+        invocationSource: run.invocationSource,
+      });
+
+      const createdAt = toIsoString(run.createdAt);
+      const startedAt = run.startedAt ? toIsoString(run.startedAt) : null;
+      const finishedAt = run.finishedAt ? toIsoString(run.finishedAt) : null;
+      const startMs = startedAt ? Date.parse(startedAt) : Number.NaN;
+      const endMs = finishedAt ? Date.parse(finishedAt) : Number.NaN;
+      const durationMs =
+        Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+          ? endMs - startMs
+          : null;
+
+      allDone.push({
+        id: run.id,
+        companyId: company.id,
+        companyName: company.name,
+        companyPrefix: company.issuePrefix,
+        status: run.status as DoneQueueRunStatus,
+        agentId: run.agentId,
+        agentName: agent?.name ?? run.agentId.slice(0, 8),
+        agent,
+        issueId,
+        issueIdentifier: issue?.identifier ?? null,
+        issueTitle: issue?.title ?? null,
+        issueStatus: issue?.status ?? null,
+        location,
+        isHeartbeat,
+        href: buildItemHref(
+          company.issuePrefix,
+          location,
+          { id: run.id, agentId: run.agentId, issueId },
+          agent,
+        ),
+        runHref: buildRunDetailHref(
+          company.issuePrefix,
+          { id: run.id, agentId: run.agentId },
+          agent,
+        ),
+        invocationSource: run.invocationSource,
+        triggerDetail: run.triggerDetail ?? null,
+        createdAt,
+        startedAt,
+        finishedAt,
+        durationMs,
+        error: run.error ?? null,
+        livenessState: run.livenessState ?? null,
+        livenessReason: run.livenessReason ?? null,
+        nextAction: run.nextAction ?? null,
+        logBytes: run.logBytes ?? run.lastOutputBytes ?? null,
+      });
+    }
+  }
+
+  // Sort most recently finished first so the log reads newest -> oldest below the divider.
+  allDone.sort((a, b) => {
+    const bTime = parseIsoMsDesc(b.finishedAt ?? b.startedAt ?? b.createdAt);
+    const aTime = parseIsoMsDesc(a.finishedAt ?? a.startedAt ?? a.createdAt);
+    if (bTime !== aTime) return bTime - aTime;
+    return parseIsoMsDesc(b.createdAt) - parseIsoMsDesc(a.createdAt);
+  });
+
+  let hiddenDoneHeartbeatCount = 0;
+  if (!showHeartbeats) {
+    for (const item of allDone) {
+      if (item.isHeartbeat) hiddenDoneHeartbeatCount += 1;
+    }
+  }
+
+  const visible = showHeartbeats
+    ? allDone
+    : allDone.filter((item) => !item.isHeartbeat);
+
+  return {
+    items: visible.slice(0, limit),
+    totalDoneCount: allDone.length,
+    hiddenDoneHeartbeatCount,
   };
 }
 

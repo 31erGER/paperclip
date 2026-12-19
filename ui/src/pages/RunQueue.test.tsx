@@ -5,9 +5,18 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Agent, Company, Issue, IssueComment, IssueQueuedCommentQueue } from "@paperclipai/shared";
+import type {
+  Agent,
+  Company,
+  HeartbeatRun,
+  Issue,
+  IssueComment,
+  IssueQueuedCommentQueue,
+  IssueSummary,
+} from "@paperclipai/shared";
 import type { LiveRunForIssue } from "@/api/heartbeats";
 import {
+  buildDoneRunItems,
   buildQueuedMessageItems,
   buildRunQueueView,
   formatQueueDuration,
@@ -22,10 +31,12 @@ vi.mock("@/lib/router", async () => {
 
 const mocks = vi.hoisted(() => ({
   liveRunsForCompany: vi.fn(),
+  listRuns: vi.fn(),
   cancelRun: vi.fn(),
   agentsList: vi.fn(),
   chatsList: vi.fn(),
   issuesGet: vi.fn(),
+  issueSummaries: vi.fn(),
   listComments: vi.fn(),
   getQueuedComments: vi.fn(),
   steerQueuedComment: vi.fn(),
@@ -41,6 +52,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/api/heartbeats", () => ({
   heartbeatsApi: {
     liveRunsForCompany: mocks.liveRunsForCompany,
+    list: mocks.listRuns,
     cancel: mocks.cancelRun,
   },
 }));
@@ -53,6 +65,7 @@ vi.mock("@/api/agentChats", () => ({
 vi.mock("@/api/issues", () => ({
   issuesApi: {
     get: mocks.issuesGet,
+    summaries: mocks.issueSummaries,
     listComments: mocks.listComments,
     getQueuedComments: mocks.getQueuedComments,
     steerQueuedComment: mocks.steerQueuedComment,
@@ -153,8 +166,58 @@ function makeRun(overrides: Partial<LiveRunForIssue>): LiveRunForIssue {
   };
 }
 
+function makeDoneRun(overrides: Partial<HeartbeatRun>): HeartbeatRun {
+  return {
+    id: "done-1",
+    companyId: companyAlpha.id,
+    agentId: engAgent.id,
+    scopeKind: "issue",
+    issueId: "issue-done-1",
+    invocationSource: "assignment",
+    triggerDetail: null,
+    status: "succeeded",
+    responsibleUserId: null,
+    startedAt: new Date("2026-01-01T00:00:00Z"),
+    finishedAt: new Date("2026-01-01T00:01:30Z"),
+    error: null,
+    wakeupRequestId: null,
+    exitCode: 0,
+    signal: null,
+    usageJson: null,
+    resultJson: null,
+    sessionIdBefore: null,
+    sessionIdAfter: null,
+    logStore: null,
+    logRef: null,
+    logBytes: null,
+    logSha256: null,
+    logCompressed: false,
+    stdoutExcerpt: null,
+    stderrExcerpt: null,
+    errorCode: null,
+    externalRunId: null,
+    processPid: null,
+    processStartedAt: null,
+    lastOutputAt: null,
+    lastOutputSeq: 0,
+    lastOutputStream: null,
+    lastOutputBytes: null,
+    retryOfRunId: null,
+    processLossRetryCount: 0,
+    livenessState: null,
+    livenessReason: null,
+    continuationAttempt: 0,
+    lastUsefulActionAt: null,
+    nextAction: null,
+    contextSnapshot: null,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    updatedAt: new Date("2026-01-01T00:01:30Z"),
+    ...overrides,
+  };
+}
+
 describe("buildRunQueueView & buildQueuedMessageItems", () => {
-  it("maps worker and express slots and orders queued runs across companies by priority tier then FIFO", () => {
+  it("maps worker and express slots, assigns backend priority positions, and orders waiting runs newest-first", () => {
     const view = buildRunQueueView({
       companies: [companyAlpha, companyBeta],
       runsByCompanyId: new Map([
@@ -241,13 +304,55 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     expect(view.slots[1]?.item?.id).toBe("r-ceo-chat");
     expect(view.slots[1]?.item?.href).toBe("/ALP/chats/director");
 
+    // Displayed newest-first (00:03 -> 00:02 -> 00:01) while keeping real priority queuePosition (#1 = next up).
     expect(view.queued.map((item) => item.id)).toEqual([
       "r-board",
-      "r-bg-old",
       "r-beta-bg",
+      "r-bg-old",
     ]);
-    expect(view.queued.map((item) => item.queuePosition)).toEqual([1, 2, 3]);
-    expect(view.queued[2]?.href).toBe("/BET/issues/issue-b1");
+    expect(view.queued.map((item) => item.queuePosition)).toEqual([1, 3, 2]);
+    expect(view.queued[1]?.href).toBe("/BET/issues/issue-b1");
+  });
+
+  it("places the latest queued item above #1 when #1 was queued earlier", () => {
+    const view = buildRunQueueView({
+      companies: [companyAlpha],
+      runsByCompanyId: new Map([
+        [
+          companyAlpha.id,
+          [
+            makeRun({
+              id: "r-first",
+              status: "queued",
+              startedAt: null,
+              createdAt: "2026-01-01T00:01:00Z",
+              issueId: "issue-1",
+            }),
+            makeRun({
+              id: "r-second",
+              status: "queued",
+              startedAt: null,
+              createdAt: "2026-01-01T00:02:00Z",
+              issueId: "issue-2",
+            }),
+            makeRun({
+              id: "r-latest",
+              status: "queued",
+              startedAt: null,
+              createdAt: "2026-01-01T00:03:00Z",
+              issueId: "issue-3",
+            }),
+          ],
+        ],
+      ]),
+      agentsByCompanyId: new Map([[companyAlpha.id, [engAgent]]]),
+      chatsByCompanyId: new Map([[companyAlpha.id, []]]),
+      issuesById: new Map(),
+      effectiveLimit: 1,
+    });
+
+    expect(view.queued.map((item) => item.id)).toEqual(["r-latest", "r-second", "r-first"]);
+    expect(view.queued.map((item) => item.queuePosition)).toEqual([3, 2, 1]);
   });
 
   it("collects pending queued messages across chats and tasks while excluding first-turn sealed comments", () => {
@@ -390,7 +495,8 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     expect(shown.totalHeartbeatCount).toBe(2);
     expect(shown.hiddenHeartbeatCount).toBe(0);
     expect(shown.running.map((r) => r.id)).toEqual(["r-hb-running", "r-ceo-chat"]);
-    expect(shown.queued.map((r) => r.id)).toEqual(["r-hb-queued", "r-task-queued"]);
+    expect(shown.queued.map((r) => r.id)).toEqual(["r-task-queued", "r-hb-queued"]);
+    expect(shown.queued.map((r) => r.queuePosition)).toEqual([2, 1]);
 
     const hidden = buildRunQueueView({ ...commonInput, showHeartbeats: false });
     expect(hidden.totalHeartbeatCount).toBe(2);
@@ -417,6 +523,106 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     });
     expect(unlimitedHidden.slots).toHaveLength(1);
     expect(unlimitedHidden.slots[0]?.item?.id).toBe("r-ceo-chat");
+  });
+
+  it("builds a newest-first completed run log across companies and respects the heartbeats filter", () => {
+    const recentRuns = new Map<string, HeartbeatRun[]>([
+      [
+        companyAlpha.id,
+        [
+          makeDoneRun({
+            id: "still-running",
+            status: "running",
+            finishedAt: null,
+          }),
+          makeDoneRun({
+            id: "done-old-task",
+            status: "succeeded",
+            issueId: "issue-10",
+            startedAt: new Date("2026-01-01T00:01:00Z"),
+            finishedAt: new Date("2026-01-01T00:02:15Z"),
+            createdAt: new Date("2026-01-01T00:01:00Z"),
+          }),
+          makeDoneRun({
+            id: "done-hb",
+            status: "succeeded",
+            scopeKind: "company",
+            issueId: null,
+            invocationSource: "timer",
+            triggerDetail: "system",
+            startedAt: new Date("2026-01-01T00:03:00Z"),
+            finishedAt: new Date("2026-01-01T00:03:10Z"),
+            createdAt: new Date("2026-01-01T00:03:00Z"),
+          }),
+          makeDoneRun({
+            id: "done-chat-fail",
+            status: "failed",
+            agentId: ceoAgent.id,
+            issueId: "chat-ceo",
+            invocationSource: "on_demand",
+            error: "Local model timed out",
+            startedAt: new Date("2026-01-01T00:04:00Z"),
+            finishedAt: new Date("2026-01-01T00:05:00Z"),
+            createdAt: new Date("2026-01-01T00:04:00Z"),
+          }),
+        ],
+      ],
+      [
+        companyBeta.id,
+        [
+          makeDoneRun({
+            id: "done-beta-cancelled",
+            companyId: companyBeta.id,
+            agentId: betaAgent.id,
+            issueId: "issue-b2",
+            status: "cancelled",
+            startedAt: new Date("2026-01-01T00:02:00Z"),
+            finishedAt: new Date("2026-01-01T00:02:30Z"),
+            createdAt: new Date("2026-01-01T00:02:00Z"),
+          }),
+        ],
+      ],
+    ]);
+
+    const common = {
+      companies: [companyAlpha, companyBeta],
+      recentRunsByCompanyId: recentRuns,
+      agentsByCompanyId: new Map([
+        [companyAlpha.id, [ceoAgent, engAgent]],
+        [companyBeta.id, [betaAgent]],
+      ]),
+      chatsByCompanyId: new Map([
+        [companyAlpha.id, [{ id: "chat-ceo", conversationAgentId: ceoAgent.id }]],
+        [companyBeta.id, []],
+      ]),
+      issuesById: new Map([
+        ["issue-10", { id: "issue-10", identifier: "ALP-10", title: "Ship log view" }],
+        ["issue-b2", { id: "issue-b2", identifier: "BET-2", title: "Audit metrics" }],
+      ]),
+    };
+
+    const shown = buildDoneRunItems({ ...common, showHeartbeats: true });
+    expect(shown.totalDoneCount).toBe(4);
+    expect(shown.hiddenDoneHeartbeatCount).toBe(0);
+    expect(shown.items.map((item) => item.id)).toEqual([
+      "done-chat-fail",
+      "done-hb",
+      "done-beta-cancelled",
+      "done-old-task",
+    ]);
+    expect(shown.items[0]?.href).toBe("/ALP/chats/director");
+    expect(shown.items[0]?.durationMs).toBe(60_000);
+    expect(shown.items[1]?.href).toBe("/ALP/agents/engineer/runs/done-hb");
+    expect(shown.items[3]?.href).toBe("/ALP/issues/issue-10");
+    expect(shown.items[3]?.durationMs).toBe(75_000);
+
+    const hidden = buildDoneRunItems({ ...common, showHeartbeats: false });
+    expect(hidden.hiddenDoneHeartbeatCount).toBe(1);
+    expect(hidden.items.map((item) => item.id)).toEqual([
+      "done-chat-fail",
+      "done-beta-cancelled",
+      "done-old-task",
+    ]);
   });
 });
 
@@ -519,6 +725,8 @@ describe("RunQueue page", () => {
       } as IssueQueuedCommentQueue;
     });
     mocks.cancelRun.mockResolvedValue({ id: "r-queued", status: "cancelled" });
+    mocks.listRuns.mockResolvedValue([]);
+    mocks.issueSummaries.mockResolvedValue([]);
     mocks.steerQueuedComment.mockResolvedValue({});
     mocks.interruptQueuedComments.mockResolvedValue({});
     mocks.discardQueuedComment.mockResolvedValue({});
@@ -835,5 +1043,156 @@ describe("RunQueue page", () => {
     expect(
       container.querySelector<HTMLButtonElement>('[data-testid="queue-toggle-heartbeats"]')?.getAttribute("aria-checked"),
     ).toBe("false");
+  });
+
+  it("renders waiting runs newest-first above a divider and greyed-out clickable done runs below", async () => {
+    mocks.liveRunsForCompany.mockImplementation(async (companyId: string) => {
+      if (companyId === companyAlpha.id) {
+        return [
+          makeRun({
+            id: "r-wait-older",
+            status: "queued",
+            startedAt: null,
+            createdAt: "2026-01-01T00:01:00Z",
+            agentId: engAgent.id,
+            agentName: engAgent.name,
+            issueId: "issue-1",
+          }),
+          makeRun({
+            id: "r-wait-latest",
+            status: "queued",
+            startedAt: null,
+            createdAt: "2026-01-01T00:05:00Z",
+            agentId: engAgent.id,
+            agentName: engAgent.name,
+            issueId: "issue-b1",
+          }),
+        ];
+      }
+      return [];
+    });
+
+    mocks.listRuns.mockImplementation(async (companyId: string) => {
+      if (companyId === companyAlpha.id) {
+        return [
+          makeDoneRun({
+            id: "done-task-1",
+            status: "succeeded",
+            agentId: engAgent.id,
+            issueId: "issue-done-1",
+            startedAt: new Date("2026-01-01T00:00:00Z"),
+            finishedAt: new Date("2026-01-01T00:01:30Z"),
+            createdAt: new Date("2026-01-01T00:00:00Z"),
+          }),
+          makeDoneRun({
+            id: "done-hb-1",
+            status: "succeeded",
+            scopeKind: "company",
+            issueId: null,
+            invocationSource: "timer",
+            triggerDetail: "system",
+            agentId: engAgent.id,
+            startedAt: new Date("2026-01-01T00:02:00Z"),
+            finishedAt: new Date("2026-01-01T00:02:10Z"),
+            createdAt: new Date("2026-01-01T00:02:00Z"),
+          }),
+          makeDoneRun({
+            id: "done-chat-1",
+            status: "failed",
+            agentId: ceoAgent.id,
+            issueId: "chat-ceo",
+            invocationSource: "on_demand",
+            error: "Context limit exceeded",
+            startedAt: new Date("2026-01-01T00:03:00Z"),
+            finishedAt: new Date("2026-01-01T00:04:00Z"),
+            createdAt: new Date("2026-01-01T00:03:00Z"),
+          }),
+        ];
+      }
+      return [];
+    });
+
+    mocks.issueSummaries.mockImplementation(async (companyId: string) =>
+      companyId === companyAlpha.id
+        ? ([
+            {
+              id: "issue-done-1",
+              companyId: companyAlpha.id,
+              identifier: "ALP-42",
+              title: "Refactor queue log view",
+              status: "done",
+              updatedAt: new Date("2026-01-01T00:01:30Z"),
+              externalConversationState: null,
+            },
+          ] as unknown as IssueSummary[])
+        : [],
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <RunQueue />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    // Waiting list renders latest queued item first (#2 on top, #1 Next up below)
+    const waitingItems = Array.from(
+      container.querySelectorAll('[data-testid="queue-waiting-list"] > [data-testid^="queue-item-"]'),
+    );
+    expect(waitingItems.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "queue-item-r-wait-latest",
+      "queue-item-r-wait-older",
+    ]);
+    expect(waitingItems[0]?.getAttribute("data-queue-position")).toBe("2");
+    expect(waitingItems[1]?.getAttribute("data-queue-position")).toBe("1");
+
+    // Divider separates waiting todos from completed runs below
+    const divider = container.querySelector('[data-testid="queue-done-divider"]');
+    expect(divider?.getAttribute("role")).toBe("separator");
+    expect(container.querySelector('[data-testid="queue-done-heading"]')?.textContent).toBe("Done (3)");
+
+    // Done items render newest-finished first as clickable greyed-out links with resolved task summaries
+    const doneLinks = Array.from(
+      container.querySelectorAll<HTMLAnchorElement>('[data-testid="queue-done-list"] > a'),
+    );
+    expect(doneLinks.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "queue-done-item-done-chat-1",
+      "queue-done-item-done-hb-1",
+      "queue-done-item-done-task-1",
+    ]);
+    expect(doneLinks[0]?.getAttribute("href")).toBe("/ALP/chats/director");
+    expect(doneLinks[0]?.textContent).toContain("Failed");
+    expect(doneLinks[0]?.textContent).toContain("Context limit exceeded");
+    expect(doneLinks[1]?.getAttribute("href")).toBe("/ALP/agents/engineer/runs/done-hb-1");
+    expect(doneLinks[2]?.getAttribute("href")).toBe("/ALP/issues/issue-done-1");
+    expect(doneLinks[2]?.textContent).toContain("ALP-42 · Refactor queue log view");
+    expect(doneLinks[2]?.className).toContain("opacity-75");
+    const doneTimestamp = container.querySelector<HTMLTimeElement>(
+      '[data-testid="queue-done-timestamp-done-task-1"]',
+    );
+    expect(doneTimestamp?.getAttribute("dateTime")).toBe("2026-01-01T00:01:30.000Z");
+    expect(doneTimestamp?.textContent).toMatch(/\d{2}:\d{2}:\d{2}/);
+
+    // Hiding heartbeats filters the done list too and updates the Done divider label
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="queue-toggle-heartbeats"]')?.click();
+    });
+
+    expect(container.querySelector('[data-testid="queue-done-heading"]')?.textContent).toBe(
+      "Done (2 · filtered)",
+    );
+    expect(container.querySelector('[data-testid="queue-done-hidden-heartbeats"]')?.textContent).toContain(
+      "1 heartbeat hidden",
+    );
+    expect(container.querySelector('[data-testid="queue-done-item-done-hb-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="queue-done-item-done-task-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="queue-done-item-done-chat-1"]')).not.toBeNull();
   });
 });

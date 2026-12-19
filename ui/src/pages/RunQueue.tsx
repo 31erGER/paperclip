@@ -1,17 +1,21 @@
 // fork 31erGER: full Run Queue panel — active inference slots, all queued messages
-// (with Steer / Send now / Discard + metadata), and ordered waiting runs with metadata.
-import { useEffect, useMemo, useState } from "react";
+// (with Steer / Send now / Discard + metadata), newest-first waiting runs, and
+// a muted clickable log of recently completed runs below a divider.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  AlertCircle,
   ArrowDown,
   ArrowUpRight,
+  Ban,
   Building2,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
   Cpu,
+  History,
   Hourglass,
   ListOrdered,
   Loader2,
@@ -27,11 +31,14 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  ISSUE_SUMMARIES_MAX_IDS,
   effectiveMaxConcurrentAgentRuns,
   type Agent,
+  type HeartbeatRun,
   type Issue,
   type IssueComment,
   type IssueQueuedCommentQueue,
+  type IssueSummary,
   type RunQueuePauseMode,
   type RunQueuePauseStatus,
   type UpdateRunQueuePause,
@@ -57,18 +64,25 @@ import {
 } from "@/lib/panel-view-preferences";
 import { queryKeys } from "@/lib/queryKeys";
 import {
+  buildDoneRunItems,
   buildQueuedMessageItems,
   buildRunQueueView,
   formatBytesCompact,
   formatQueueDuration,
+  resolveRunIssueId,
+  type DoneQueueRunItem,
+  type DoneQueueRunStatus,
   type QueuedMessageItem,
   type QueueRunItem,
   type VisualQueueSlot,
 } from "@/lib/run-queue-view";
 import { Link } from "@/lib/router";
-import { cn } from "@/lib/utils";
+import { cn, formatDateTime, formatDurationMs, relativeTime } from "@/lib/utils";
 
 type QueueScope = "all" | "company";
+
+const DONE_RUNS_FETCH_LIMIT = 40;
+const DONE_RUNS_DISPLAY_LIMIT = 25;
 
 function shortId(id: string | null | undefined): string {
   if (!id) return "—";
@@ -82,6 +96,35 @@ function formatIsoTimestamp(iso: string | null | undefined): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function isSameCalendarDay(date: Date, now: Date): boolean {
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  );
+}
+
+function formatDoneTimestamp(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  if (isSameCalendarDay(d, now)) {
+    return d.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 function locationBadgeText(item: QueueRunItem): string {
   if (item.location === "chat") return "Direct chat";
   if (item.issueIdentifier) return item.issueIdentifier;
@@ -89,7 +132,9 @@ function locationBadgeText(item: QueueRunItem): string {
   return "Background run";
 }
 
-function itemHeadline(item: QueueRunItem): string {
+function itemHeadline(
+  item: Pick<QueueRunItem, "location" | "agentName" | "issueIdentifier" | "issueTitle" | "invocationSource">,
+): string {
   if (item.location === "chat") return `Chat with ${item.agentName}`;
   if (item.issueIdentifier && item.issueTitle) {
     return `${item.issueIdentifier} · ${item.issueTitle}`;
@@ -98,6 +143,38 @@ function itemHeadline(item: QueueRunItem): string {
   if (item.issueIdentifier) return item.issueIdentifier;
   if (item.location === "task") return "Assigned task";
   return `Heartbeat (${item.invocationSource})`;
+}
+
+function doneStatusLabel(status: DoneQueueRunStatus): string {
+  switch (status) {
+    case "succeeded":
+      return "Done";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    case "timed_out":
+      return "Timed out";
+    case "interrupted":
+      return "Interrupted";
+  }
+}
+
+function doneLocationBadgeText(item: DoneQueueRunItem): string {
+  if (item.location === "chat") return "Direct chat";
+  if (item.issueIdentifier) return item.issueIdentifier;
+  if (item.location === "task") return "Task";
+  return "Heartbeat";
+}
+
+function doneSummaryNote(item: DoneQueueRunItem): string | null {
+  const candidates = [item.error, item.nextAction, item.livenessReason];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return null;
 }
 
 function MetadataGrid({
@@ -714,6 +791,128 @@ function QueuedRow({
   );
 }
 
+// fork 31erGER: greyed-out clickable completed run row below the waiting-queue divider.
+function DoneQueueRow({
+  item,
+  showCompanyBadge,
+}: {
+  item: DoneQueueRunItem;
+  showCompanyBadge: boolean;
+}) {
+  const headline = itemHeadline(item);
+  const note = doneSummaryNote(item);
+  const completedAt = item.finishedAt ?? item.startedAt ?? item.createdAt;
+  const completedDate = completedAt ? new Date(completedAt) : null;
+  const showRelativeHint =
+    completedDate !== null &&
+    !Number.isNaN(completedDate.getTime()) &&
+    isSameCalendarDay(completedDate, new Date());
+  const isErrorOutcome = item.status === "failed" || item.status === "timed_out";
+  const isStoppedOutcome = item.status === "cancelled" || item.status === "interrupted";
+
+  return (
+    <Link
+      to={item.href}
+      data-testid={`queue-done-item-${item.id}`}
+      data-run-status={item.status}
+      className="group flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/50 bg-muted/20 px-4 py-2.5 text-muted-foreground opacity-75 transition-all hover:border-border hover:bg-muted/40 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/50 bg-background/60",
+            isErrorOutcome ? "text-destructive/80" : "text-muted-foreground",
+          )}
+          aria-hidden="true"
+        >
+          {isErrorOutcome ? (
+            <AlertCircle className="size-3.5" />
+          ) : isStoppedOutcome ? (
+            <Ban className="size-3.5" />
+          ) : (
+            <CheckCircle2 className="size-3.5" />
+          )}
+        </div>
+
+        {item.agent ? (
+          <AgentAvatar agent={item.agent} size={24} className="shrink-0 opacity-80" />
+        ) : null}
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-muted-foreground group-hover:text-foreground">
+              {item.agentName}
+            </span>
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-(length:--text-micro)",
+                isErrorOutcome
+                  ? "border-destructive/40 text-destructive/80"
+                  : "text-muted-foreground",
+              )}
+            >
+              {doneStatusLabel(item.status)}
+            </Badge>
+            <Badge variant="outline" className="text-(length:--text-micro) text-muted-foreground">
+              {item.location === "chat" ? (
+                <span className="inline-flex items-center gap-1">
+                  <MessageCircle className="size-2.5" aria-hidden="true" />
+                  Chat
+                </span>
+              ) : (
+                doneLocationBadgeText(item)
+              )}
+            </Badge>
+            {showCompanyBadge ? (
+              <Badge variant="secondary" className="gap-1 text-(length:--text-micro) text-muted-foreground">
+                <Building2 className="size-3" aria-hidden="true" />
+                <span>{item.companyPrefix}</span>
+              </Badge>
+            ) : null}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground" title={headline}>
+            {headline}
+          </p>
+          {note ? (
+            <p className="mt-0.5 truncate text-xs text-muted-foreground/80" title={note}>
+              {note}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground">
+        {item.durationMs !== null ? (
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Clock className="size-3" aria-hidden="true" />
+            <span>{formatDurationMs(item.durationMs)}</span>
+          </span>
+        ) : null}
+        {completedAt ? (
+          <time
+            dateTime={completedAt}
+            title={formatDateTime(completedAt, { includeSeconds: true })}
+            data-testid={`queue-done-timestamp-${item.id}`}
+            className="inline-flex items-center gap-1.5 font-mono tabular-nums"
+          >
+            <span>{formatDoneTimestamp(completedAt)}</span>
+            {showRelativeHint ? (
+              <span className="font-sans text-muted-foreground/80">
+                ({relativeTime(completedAt)})
+              </span>
+            ) : null}
+          </time>
+        ) : null}
+        <ArrowUpRight
+          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground"
+          aria-hidden="true"
+        />
+      </div>
+    </Link>
+  );
+}
+
 export function RunQueue() {
   const { setBreadcrumbs } = useBreadcrumbs();
   const { companies, selectedCompanyId, selectedCompany } = useCompany();
@@ -826,6 +1025,19 @@ export function RunQueue() {
     })),
   });
 
+  // fork 31erGER: lightweight summary fetch of recently finished runs (no 5s polling;
+  // refreshed automatically when a live run settles or on manual Refresh).
+  const recentRunQueries = useQueries({
+    queries: queriedCompanies.map((company) => ({
+      queryKey: ["run-queue-recent-runs", company.id] as const,
+      queryFn: () =>
+        heartbeatsApi
+          .list(company.id, undefined, DONE_RUNS_FETCH_LIMIT, { summary: true })
+          .catch(() => [] as HeartbeatRun[]),
+      staleTime: 60_000,
+    })),
+  });
+
   const runsByCompanyId = useMemo(() => {
     const map = new Map<string, readonly LiveRunForIssue[]>();
     queriedCompanies.forEach((company, idx) => {
@@ -852,6 +1064,52 @@ export function RunQueue() {
     });
     return map;
   }, [queriedCompanies, chatQueries]);
+
+  const recentRunsByCompanyId = useMemo(() => {
+    const map = new Map<string, readonly HeartbeatRun[]>();
+    queriedCompanies.forEach((company, idx) => {
+      const data = recentRunQueries[idx]?.data;
+      if (data) map.set(company.id, data);
+    });
+    return map;
+  }, [queriedCompanies, recentRunQueries]);
+
+  const activeRunIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const runs of runsByCompanyId.values()) {
+      for (const run of runs) {
+        if (run.status === "running" || run.status === "queued") {
+          set.add(run.id);
+        }
+      }
+    }
+    return set;
+  }, [runsByCompanyId]);
+
+  // Refresh the completed-runs log when a previously live/queued run leaves the live set.
+  const prevActiveRunCompanyRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    const currentById = new Map<string, string>();
+    for (const [companyId, runs] of runsByCompanyId.entries()) {
+      for (const run of runs) {
+        if (run.status === "running" || run.status === "queued") {
+          currentById.set(run.id, companyId);
+        }
+      }
+    }
+    const settledCompanies = new Set<string>();
+    for (const [prevRunId, companyId] of prevActiveRunCompanyRef.current.entries()) {
+      if (!currentById.has(prevRunId)) {
+        settledCompanies.add(companyId);
+      }
+    }
+    prevActiveRunCompanyRef.current = currentById;
+    for (const companyId of settledCompanies) {
+      void queryClient.invalidateQueries({
+        queryKey: ["run-queue-recent-runs", companyId],
+      });
+    }
+  }, [runsByCompanyId, queryClient]);
 
   const chatIssueIds = useMemo(() => {
     const set = new Set<string>();
@@ -929,6 +1187,52 @@ export function RunQueue() {
     return map;
   }, [issueQueries]);
 
+  // Batch-resolve task titles for completed runs via /issues/summaries (1 request per company).
+  const doneIssueSummaryTargets = useMemo(() => {
+    const targets: Array<{ companyId: string; ids: string[]; key: string }> = [];
+    for (const company of queriedCompanies) {
+      const runs = recentRunsByCompanyId.get(company.id) ?? [];
+      const ids = new Set<string>();
+      for (const run of runs) {
+        if (run.status === "running" || run.status === "queued" || run.redacted) continue;
+        const issueId = resolveRunIssueId(run);
+        if (!issueId || chatIssueIds.has(issueId) || issuesById.has(issueId)) continue;
+        ids.add(issueId);
+        if (ids.size >= ISSUE_SUMMARIES_MAX_IDS) break;
+      }
+      const sorted = [...ids].sort();
+      if (sorted.length > 0) {
+        targets.push({ companyId: company.id, ids: sorted, key: sorted.join(",") });
+      }
+    }
+    return targets;
+  }, [queriedCompanies, recentRunsByCompanyId, chatIssueIds, issuesById]);
+
+  const doneIssueSummaryQueries = useQueries({
+    queries: doneIssueSummaryTargets.map((target) => ({
+      queryKey: ["run-queue-done-issue-summaries", target.companyId, target.key] as const,
+      queryFn: () =>
+        issuesApi.summaries(target.companyId, target.ids).catch(() => [] as IssueSummary[]),
+      staleTime: 60_000,
+    })),
+  });
+
+  const allIssuesById = useMemo(() => {
+    const map = new Map<
+      string,
+      Pick<IssueSummary, "id" | "identifier" | "title"> & { status?: Issue["status"] | null }
+    >();
+    for (const query of doneIssueSummaryQueries) {
+      for (const summary of query.data ?? []) {
+        map.set(summary.id, summary);
+      }
+    }
+    for (const [id, issue] of issuesById.entries()) {
+      map.set(id, issue);
+    }
+    return map;
+  }, [doneIssueSummaryQueries, issuesById]);
+
   const commentsById = useMemo(() => {
     const map = new Map<string, Pick<IssueComment, "id" | "body" | "createdAt">>();
     for (const query of triggerCommentQueries) {
@@ -995,6 +1299,32 @@ export function RunQueue() {
     ],
   );
 
+  const doneView = useMemo(
+    () =>
+      buildDoneRunItems({
+        companies: queriedCompanies,
+        recentRunsByCompanyId,
+        agentsByCompanyId,
+        chatsByCompanyId,
+        issuesById: allIssuesById,
+        excludeRunIds: activeRunIds,
+        scopeCompanyId: scope === "company" ? selectedCompanyId : null,
+        showHeartbeats,
+        limit: DONE_RUNS_DISPLAY_LIMIT,
+      }),
+    [
+      queriedCompanies,
+      recentRunsByCompanyId,
+      agentsByCompanyId,
+      chatsByCompanyId,
+      allIssuesById,
+      activeRunIds,
+      scope,
+      selectedCompanyId,
+      showHeartbeats,
+    ],
+  );
+
   const hasLiveItems =
     view.running.length > 0 || view.queued.length > 0 || queuedMessages.length > 0;
   useEffect(() => {
@@ -1006,6 +1336,7 @@ export function RunQueue() {
   const invalidateQueueData = async (companyId: string, issueId?: string | null) => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.liveRuns(companyId) }),
+      queryClient.invalidateQueries({ queryKey: ["run-queue-recent-runs", companyId] }),
       ...(issueId
         ? [
             queryClient.invalidateQueries({ queryKey: ["run-queue-queued-comments", issueId] }),
@@ -1180,13 +1511,15 @@ export function RunQueue() {
 
   const isRefreshing =
     liveRunQueries.some((query) => query.isFetching) ||
-    queuedCommentQueries.some((query) => query.isFetching);
+    queuedCommentQueries.some((query) => query.isFetching) ||
+    recentRunQueries.some((query) => query.isFetching);
   const isInitialLoading =
     queriedCompanies.length > 0 &&
     liveRunQueries.every((query) => query.isPending);
 
   const handleRefresh = () => {
     for (const query of liveRunQueries) void query.refetch();
+    for (const query of recentRunQueries) void query.refetch();
     for (const query of queuedCommentQueries) void query.refetch();
     for (const query of triggerCommentQueries) void query.refetch();
     void generalSettings.refetch();
@@ -1555,7 +1888,7 @@ export function RunQueue() {
         <div className="h-px flex-1 bg-border" />
       </div>
 
-      {/* Ordered Waiting Run Queue */}
+      {/* Ordered Waiting Run Queue & Completed Run Log */}
       <section aria-label="Waiting queue" className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <h2
@@ -1568,7 +1901,7 @@ export function RunQueue() {
           {view.queued.length > 0 || view.hiddenQueuedHeartbeatCount > 0 ? (
             <span className="text-xs text-muted-foreground">
               {[
-                view.queued.length > 0 ? "Ordered by priority tier, then oldest first" : null,
+                view.queued.length > 0 ? "Latest first · #1 runs next" : null,
                 view.hiddenQueuedHeartbeatCount > 0
                   ? `${view.hiddenQueuedHeartbeatCount} ${view.hiddenQueuedHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden`
                   : null,
@@ -1582,7 +1915,10 @@ export function RunQueue() {
         {view.queued.length === 0 ? (
           <div
             data-testid="queue-empty-state"
-            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/10 px-6 py-10 text-center"
+            className={cn(
+              "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/10 px-6 text-center",
+              doneView.items.length > 0 ? "py-6" : "py-10",
+            )}
           >
             <CheckCircle2 className="size-6 text-muted-foreground" aria-hidden="true" />
             <p className="text-sm font-medium text-foreground">
@@ -1624,6 +1960,76 @@ export function RunQueue() {
                 onCancel={(target) => cancelMutation.mutate(target)}
               />
             ))}
+          </div>
+        )}
+
+        {/* fork 31erGER: dividing line splitting waiting todos above from completed runs below */}
+        <div
+          role="separator"
+          aria-label="Completed runs"
+          data-testid="queue-done-divider"
+          className="my-2 flex items-center gap-3 text-xs text-muted-foreground"
+        >
+          <div className="h-px flex-1 bg-border" />
+          <span
+            data-testid="queue-done-heading"
+            className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wide text-muted-foreground"
+          >
+            <History className="size-3.5" aria-hidden="true" />
+            <span>
+              Done ({doneView.items.length}
+              {!showHeartbeats ? " · filtered" : ""})
+            </span>
+          </span>
+          <div className="h-px flex-1 bg-border" />
+        </div>
+
+        {doneView.items.length > 0 ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>Most recently finished first · click any item to inspect</span>
+              {doneView.hiddenDoneHeartbeatCount > 0 ? (
+                <span data-testid="queue-done-hidden-heartbeats">
+                  {doneView.hiddenDoneHeartbeatCount}{" "}
+                  {doneView.hiddenDoneHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden
+                </span>
+              ) : null}
+            </div>
+            <div data-testid="queue-done-list" className="flex flex-col gap-2">
+              {doneView.items.map((item) => (
+                <DoneQueueRow
+                  key={item.id}
+                  item={item}
+                  showCompanyBadge={showCompanyBadges}
+                />
+              ))}
+            </div>
+          </>
+        ) : doneView.hiddenDoneHeartbeatCount > 0 ? (
+          <div
+            data-testid="queue-done-empty"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border/60 bg-muted/10 px-4 py-3 text-xs text-muted-foreground"
+          >
+            <span>
+              {doneView.hiddenDoneHeartbeatCount} completed{" "}
+              {doneView.hiddenDoneHeartbeatCount === 1 ? "heartbeat is" : "heartbeats are"} currently hidden.
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => handleToggleShowHeartbeats(true)}
+              data-testid="queue-done-show-heartbeats"
+            >
+              Show heartbeats
+            </Button>
+          </div>
+        ) : (
+          <div
+            data-testid="queue-done-empty"
+            className="rounded-xl border border-dashed border-border/60 bg-muted/10 px-4 py-3 text-center text-xs text-muted-foreground"
+          >
+            No recently finished runs yet.
           </div>
         )}
       </section>
