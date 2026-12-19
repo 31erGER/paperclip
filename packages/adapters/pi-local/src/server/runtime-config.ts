@@ -1,3 +1,4 @@
+import { readProviderSetting } from "@paperclipai/adapter-utils/provider-setting";
 import { isOpenRouterUrl, openRouterAttributionHeaders } from "@paperclipai/adapter-utils/openrouter-attribution";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -213,9 +214,9 @@ export async function preparePiRuntimeConfig(input: {
   /** The operator's Pi directory; defaults to PI_CODING_AGENT_DIR or ~/.pi/agent. */
   hostAgentDir?: string;
 }): Promise<PreparedPiRuntimeConfig> {
-  const resolveEnv = (name: string): string | undefined => input.env[name] ?? process.env[name];
+  const { text: providerText, resolveEnv } = await readProviderSetting(input.env, "PAPERCLIP_PI_PROVIDERS");
   const { providers, warning } = parseProviderConfig(
-    input.env.PAPERCLIP_PI_PROVIDERS ?? process.env.PAPERCLIP_PI_PROVIDERS,
+    providerText,
     resolveEnv,
   );
   if (!providers) {

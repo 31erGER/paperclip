@@ -1,4 +1,4 @@
-import { createReusableLeaseHandoff, preserveReusableLeaseHandoff, withoutReusableLeaseHandoff } from "./environment-lease-handoff.js";
+import { createReusableLeaseHandoff, preserveReusableLeaseHandoff, SUPERSEDED_REUSABLE_SANDBOX_KEY, withoutReusableLeaseHandoff } from "./environment-lease-handoff.js";
 import { promoteDeferredWorkIntents } from "./work-intent-outbox.js";
 import { clearRemoteWorkspaceLocationForReleasedLease } from "./remote-workspace-snapshot-retention.js";
 import { notifyNativeEnvironmentSettlement } from "./native-environment-settlement-notifications.js";
@@ -12,7 +12,8 @@ import { retryTransientLockContention } from "./transient-lock-contention.js";
 import { randomUUID } from "node:crypto";
 
 import { SANDBOX_PLATFORM_PROBE_METADATA_KEY } from "./environment-custom-image-runtime.js";
-import { and, asc, desc, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { reusableSandboxNotKeptAfterReplacementSql } from "./reusable-sandbox-kept-marker.js";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -180,17 +181,6 @@ export interface ManagedSandboxEnvironmentInput {
   extraMetadata?: Record<string, unknown>;
   /** Version label recorded with the stock binding; hashes remain the drift authority. */
   stockVersion?: string;
-  /**
-   * Asserts the caller's deployment gives no operator any path to hand-edit
-   * this row (currently only true for the PAPERCLIP_MANAGED_CONFIG applier,
-   * where `enableManagedSandboxOnly` removes the tenant's own environment
-   * choice entirely). When set, a plain content-hash mismatch against a real
-   * prior binding is treated as ordinary stock drift instead of an operator
-   * customization to protect — see the `operator_modified` handling below.
-   * Leave unset for any caller (self-hosted `kubernetes-execution-mode`
-   * bootstrap, tests, admin routes) where an operator could realistically
-   * have edited the row through the normal environments UI/API.
-   */
   platformFullyManaged?: boolean;
 }
 
@@ -212,7 +202,11 @@ export interface ManagedSandboxEnvironmentReconcileResult {
 
 function cloneRecord(value: unknown, fallback: Record<string, unknown> | null = null): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return fallback;
-  return { ...(value as Record<string, unknown>) };
+  const record = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(record, "__proto__")) {
+    return { ...record };
+  }
+  return Object.assign({}, record);
 }
 
 function readEnum<T extends string>(value: string | null, allowed: readonly T[], fieldName: string): T | null {
@@ -240,8 +234,8 @@ function toEnvironment(row: EnvironmentRow): Environment {
     description: row.description ?? null,
     driver: readEnum(row.driver, ENVIRONMENT_DRIVERS, "environment driver") ?? "local",
     status: readEnum(row.status, ENVIRONMENT_STATUSES, "environment status") ?? "active",
-    config: cloneRecord(row.config, {}) ?? {},
-    envVars: cloneRecord(row.envVars, {}) ?? {},
+    config: cloneRecord(row.config) ?? {},
+    envVars: cloneRecord(row.envVars) ?? {},
     metadata: cloneRecord(row.metadata),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -648,35 +642,19 @@ export function environmentService(db: Db) {
         );
         if (operatorReaffirmedArchive) stockStatus = "operator_modified";
 
-        // `platformFullyManaged` callers (currently: the PAPERCLIP_MANAGED_CONFIG
-        // applier) assert that nothing in their deployment can hand-edit this
-        // row — the product gives a cloud-harness tenant no path to it, unlike
-        // the general self-hosted contract this function otherwise protects
-        // (see "classifies operator drift" in environment-service.test.ts,
-        // which exercises a real operator edit and must keep winning). Under
-        // that assertion, a plain content-hash mismatch against a real prior
-        // binding can only be drift between two platform-driven reconciliation
-        // passes (e.g. a stock hash recorded by an older app build before a
-        // later stock field was added), never a customization to protect —
-        // apply it like any other stock-outdated row.
-        //
-        // Two things the bypass must never touch:
-        // - A row with NO matching binding. `row` can be a same-name sandbox
-        //   row that was never Paperclip-managed (the fallback lookup above).
-        //   It also reads as `operator_modified`, but there is no prior
-        //   platform pass to have drifted from — adopting it would overwrite
-        //   a tenant-created environment and stamp it managed. Require a
-        //   binding for this exact row, so "prior binding" is enforced, not
-        //   just documented.
-        // - Archive-reaffirmation. A `sandbox_image` update must never
-        //   resurrect a row something else deliberately kept archived after
-        //   Paperclip's own provider-unavailability archival, so that path
-        //   still skips below regardless of this flag.
+        const platformOwnedRow = row.metadata?.managedByPaperclip === true;
+        const platformArchivedRow = row.status === "archived" &&
+          typeof rowArchiveToken === "string" &&
+          matchingBindings.some((binding) =>
+            binding.defaultsJson.status === "archived" &&
+            binding.defaultsJson[MANAGED_ENVIRONMENT_ARCHIVE_TOKEN_DEFAULTS_KEY] === rowArchiveToken,
+          );
         if (
           input.platformFullyManaged &&
           stockStatus === "operator_modified" &&
           !operatorReaffirmedArchive &&
-          matchingBindings.length > 0
+          platformOwnedRow &&
+          (row.status === "active" || platformArchivedRow)
         ) {
           stockStatus = "stock_update_available";
         }
@@ -1515,10 +1493,46 @@ export function environmentService(db: Db) {
       environmentId: string,
       filters: {
         status?: string;
+        companyId?: string;
+        leasePolicy?: string;
+        reusableForRunId?: string;
+        executionWorkspaceId?: string | null;
+        issueId?: string | null;
+        agentId?: string;
+        excludeKeptAfterReplacement?: boolean;
       } = {},
     ): Promise<EnvironmentLease[]> => {
-      const conditions = [eq(environmentLeases.environmentId, environmentId)];
+      const conditions: SQL[] = [eq(environmentLeases.environmentId, environmentId)];
+      if (filters.companyId) conditions.push(eq(environmentLeases.companyId, filters.companyId));
       if (filters.status) conditions.push(eq(environmentLeases.status, filters.status));
+      if (filters.leasePolicy) conditions.push(eq(environmentLeases.leasePolicy, filters.leasePolicy));
+      if (filters.excludeKeptAfterReplacement) {
+        conditions.push(reusableSandboxNotKeptAfterReplacementSql());
+      }
+      if (filters.reusableForRunId) {
+        conditions.push(
+          or(
+            inArray(environmentLeases.status, ["released", "retained"]),
+            and(
+              eq(environmentLeases.status, "active"),
+              eq(environmentLeases.heartbeatRunId, filters.reusableForRunId),
+            ),
+          )!,
+        );
+      }
+      if (filters.executionWorkspaceId !== undefined) {
+        if (filters.executionWorkspaceId !== null) {
+          conditions.push(eq(environmentLeases.executionWorkspaceId, filters.executionWorkspaceId));
+        } else {
+          conditions.push(isNull(environmentLeases.executionWorkspaceId));
+          if (filters.issueId) {
+            conditions.push(eq(environmentLeases.issueId, filters.issueId));
+          }
+        }
+      }
+      if (filters.agentId) {
+        conditions.push(sql`${environmentLeases.metadata}->>'agentId' = ${filters.agentId}`);
+      }
       const rows = await db
         .select()
         .from(environmentLeases)
@@ -1660,7 +1674,7 @@ export function environmentService(db: Db) {
                       // A source whose harness backup was restored into another
                       // lease holds older session state. That claim and this
                       // handoff compete on this row, so only one of them wins.
-                      sql`not (coalesce(${environmentLeases.metadata}, '{}'::jsonb) ? 'reusableSandboxLeaseSuperseded')`,
+                      sql`not (coalesce(${environmentLeases.metadata}, '{}'::jsonb) ? ${SUPERSEDED_REUSABLE_SANDBOX_KEY})`,
                       sql`not (coalesce(${environmentLeases.metadata}, '{}'::jsonb) ? 'portableTaskSuccessor')`,
                     ),
                   )

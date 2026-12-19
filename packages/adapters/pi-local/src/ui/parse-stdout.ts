@@ -38,6 +38,11 @@ function extractTextContent(content: string | Array<{ type: string; text?: strin
 
 // Track pending tool calls for proper toolUseId matching
 let pendingToolCalls = new Map<string, { toolName: string; args: unknown }>();
+// fork 31erGER: track whether assistant thinking/text was already streamed via
+// message_update so message_end avoids duplicating streamed blocks while still
+// preserving standalone assistant message_end entries.
+let streamedAssistantThinking = false;
+let streamedAssistantText = false;
 
 // fork 31erGER: extract diff transcript entries for Pi edit/write tool executions.
 const MAX_DIFF_LINES = 300;
@@ -255,6 +260,8 @@ function extractPiToolDiffEntries(
 
 export function resetParserState(): void {
   pendingToolCalls.clear();
+  streamedAssistantThinking = false;
+  streamedAssistantText = false;
 }
 
 export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
@@ -289,6 +296,8 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
   }
 
   if (type === "agent_start") {
+    streamedAssistantThinking = false;
+    streamedAssistantText = false;
     return [{ kind: "system", ts, text: "🚀 Pi agent started" }];
   }
 
@@ -297,6 +306,8 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
   }
 
   if (type === "agent_end") {
+    streamedAssistantThinking = false;
+    streamedAssistantText = false;
     const entries: TranscriptEntry[] = [];
 
     // fork 31erGER: assistant text and thinking are already streamed via
@@ -340,10 +351,14 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
 
   // Turn lifecycle
   if (type === "turn_start") {
+    streamedAssistantThinking = false;
+    streamedAssistantText = false;
     return []; // Skip noisy lifecycle events
   }
 
   if (type === "turn_end") {
+    streamedAssistantThinking = false;
+    streamedAssistantText = false;
     // fork 31erGER: thinking, assistant text, and tool results are already
     // emitted by message_update and tool_execution_end; skip duplicate summaries.
     return [];
@@ -351,6 +366,8 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
 
   // Message streaming
   if (type === "message_start") {
+    streamedAssistantThinking = false;
+    streamedAssistantText = false;
     return [];
   }
 
@@ -363,6 +380,7 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
       if (msgType === "thinking_delta") {
         const delta = asString(assistantEvent.delta);
         if (delta) {
+          streamedAssistantThinking = true;
           return [{ kind: "thinking", ts, text: delta, delta: true }];
         }
       }
@@ -371,6 +389,7 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
       if (msgType === "text_delta") {
         const delta = asString(assistantEvent.delta);
         if (delta) {
+          streamedAssistantText = true;
           return [{ kind: "assistant", ts, text: delta, delta: true }];
         }
       }
@@ -382,6 +401,7 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
       if (msgType === "thinking_end") {
         const content = asString(assistantEvent.content);
         if (content) {
+          streamedAssistantThinking = true;
           return [{ kind: "thinking", ts, text: content, lifecycle: "completed" }];
         }
       }
@@ -396,39 +416,43 @@ export function parsePiStdoutLine(line: string, ts: string): TranscriptEntry[] {
 
   if (type === "message_end") {
     const message = asRecord(parsed.message);
-    if (message) {
-      // fork 31erGER: respect message.role so user wake payloads stay out of
-      // assistant chat bubbles and toolResult entries do not duplicate tool_execution_end.
-      const role = asString(message.role);
-      const content = message.content as string | Array<{ type: string; text?: string; thinking?: string }>;
+    if (!message) return [];
 
-      if (role === "user") {
-        const { text } = extractTextContent(content);
-        if (text.trim()) {
-          return [{ kind: "user", ts, text }];
-        }
-        return [];
-      }
+    // fork 31erGER: respect message.role so user wake payloads stay out of
+    // assistant chat bubbles, toolResult/unsupported roles are ignored, and
+    // assistant text/thinking already streamed via message_update are not duplicated.
+    const role = asString(message.role);
+    const content = message.content as string | Array<{ type: string; text?: string; thinking?: string }>;
+    const { text, thinking } = extractTextContent(content);
 
-      if (role === "system") {
-        const { text } = extractTextContent(content);
-        if (text.trim()) {
-          return [{ kind: "system", ts, text }];
-        }
-        return [];
-      }
-
-      if (role === "assistant") {
-        const errorMessage = asString(message.errorMessage);
-        if (errorMessage) {
-          return [{ kind: "stderr", ts, text: errorMessage }];
-        }
-        return [];
-      }
-
-      return [];
+    if (role === "user") {
+      return text.trim() ? [{ kind: "user", ts, text }] : [];
     }
-    return [];
+    if (role !== "assistant") return [];
+
+    const hadStreamedThinking = streamedAssistantThinking;
+    const hadStreamedText = streamedAssistantText;
+    streamedAssistantThinking = false;
+    streamedAssistantText = false;
+
+    const errorMessage = asString(message.errorMessage);
+    if (errorMessage) {
+      return [{ kind: "stderr", ts, text: errorMessage }];
+    }
+
+    const entries: TranscriptEntry[] = [];
+
+    // Emit final thinking block if present and not already streamed
+    if (thinking && !hadStreamedThinking) {
+      entries.push({ kind: "thinking", ts, text: thinking });
+    }
+
+    // Emit final text block if present and not already streamed
+    if (text && !hadStreamedText) {
+      entries.push({ kind: "assistant", ts, text });
+    }
+
+    return entries;
   }
 
   // Tool execution

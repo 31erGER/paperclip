@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// fork 31erGER
+// fork 31erGER + upstream NewProjectDialog tests
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,13 +9,15 @@ import type { Project } from "@paperclipai/shared";
 const mocks = vi.hoisted(() => ({
   createProject: vi.fn(),
   environmentOptions: vi.fn(),
+  gitAuthorizationOptions: vi.fn(),
   isLocal: true,
 }));
 
-vi.mock("../api/projects", () => ({
+vi.mock("@/api/projects", () => ({
   projectsApi: {
     create: mocks.createProject,
     environmentOptions: mocks.environmentOptions,
+    gitAuthorizationOptions: mocks.gitAuthorizationOptions,
   },
 }));
 
@@ -29,12 +31,17 @@ vi.mock("@/hooks/useDeploymentProfile", () => ({
 }));
 
 vi.mock("./ProjectRepositoryInput", () => ({
-  ProjectRepositoryInput: () => <div data-testid="project-repo-input" />,
-  repositoryOptionsKey: (companyId: string) => ["repo-options", companyId],
+  repositoryOptionsKey: (companyId: string) => ["repositories", companyId],
+  ProjectRepositoryInput: ({ onChange }: { onChange: (repos: unknown[]) => void }) => (
+    <div data-testid="project-repo-input">
+      <button type="button" onClick={() => onChange([{ id: "1", fullName: "team/private", url: "https://github.com/team/private", private: true, connections: [] }])}>Choose private repo</button>
+      <button type="button" onClick={() => onChange([{ id: "2", fullName: "team/public", url: "https://github.com/team/public", private: false, connections: [] }])}>Choose public repo</button>
+    </div>
+  ),
 }));
 
 vi.mock("@/features/connections/ConnectionSetupFlow", () => ({
-  ConnectionSetupFlow: () => <div />,
+  ConnectionSetupFlow: () => null,
 }));
 
 vi.mock("../lib/recent-projects", () => ({
@@ -130,5 +137,57 @@ describe("NewProjectForm (local folder)", () => {
       isPrimary: true,
     });
     expect("repositoryIds" in payload).toBe(false);
+  });
+});
+
+describe("NewProjectForm (git authorization)", () => {
+  it.each([true, false])("asks for private repository access only when the provider requires it: %s", async (requiresGitAuthorization) => {
+    mocks.isLocal = false;
+    mocks.environmentOptions.mockResolvedValue({
+      groups: [{ storageProviderPluginId: "storage", requiresGitAuthorization, environments: [{ id: "environment", name: "Managed" }] }],
+      defaultEnvironmentId: "environment",
+      error: null,
+    });
+    mocks.gitAuthorizationOptions.mockResolvedValue([
+      { grantId: "grant", login: "octo", connectionName: "GitHub", repositoryIds: ["1"] },
+    ]);
+    mocks.createProject.mockResolvedValue({ id: "project" } as Project);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const close = vi.fn();
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><NewProjectForm companyId="company" onClose={close} /></QueryClientProvider>));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      const name = document.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+      await act(async () => { setNativeInputValue(name, "Source project"); });
+      const button = (text: string) => [...document.querySelectorAll("button")].find((btn) => btn.textContent === text)!;
+      await act(async () => button("Choose private repo").click());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      if (requiresGitAuthorization) {
+        expect(button("Create project").disabled).toBe(true);
+        expect(document.body.textContent).toContain("until you revoke access");
+        await vi.waitFor(async () => {
+          await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+          expect(document.querySelector('option[value="grant"]')).not.toBeNull();
+        });
+        const select = document.querySelector<HTMLSelectElement>('select[aria-label="GitHub account for project"]')!;
+        await act(async () => { select.value = "grant"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+      } else {
+        expect(mocks.gitAuthorizationOptions).not.toHaveBeenCalled();
+        expect(document.querySelector('select[aria-label="GitHub account for project"]')).toBeNull();
+      }
+      expect(button("Create project").disabled).toBe(false);
+      await act(async () => button("Create project").click());
+      expect(mocks.createProject).toHaveBeenCalledWith("company", expect.objectContaining({
+        name: "Source project",
+        repositoryIds: ["1"],
+        ...(requiresGitAuthorization ? { gitAuthorizationGrantId: "grant" } : {}),
+      }));
+      if (!requiresGitAuthorization) {
+        expect(mocks.createProject.mock.calls[0]?.[1]).not.toHaveProperty("gitAuthorizationGrantId");
+      }
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      client.clear();
+    }
   });
 });

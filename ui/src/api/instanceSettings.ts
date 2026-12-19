@@ -8,7 +8,7 @@ import type {
   RunQueuePauseStatus,
   UpdateRunQueuePause,
 } from "@paperclipai/shared";
-import { api } from "./client";
+import { api, type RequestOptions } from "./client";
 
 export const instanceSettingsApi = {
   get: () =>
@@ -19,8 +19,8 @@ export const instanceSettingsApi = {
     api.get<InstanceGeneralSettings>("/instance/settings/general"),
   updateGeneral: (patch: PatchInstanceGeneralSettings) =>
     api.patch<InstanceGeneralSettings>("/instance/settings/general", patch),
-  getExperimental: () =>
-    api.get<InstanceExperimentalSettingsWithManaged>("/instance/settings/experimental"),
+  getExperimental: (options?: RequestOptions) =>
+    api.get<InstanceExperimentalSettingsWithManaged>("/instance/settings/experimental", options),
   updateExperimental: (patch: PatchInstanceExperimentalSettings) =>
     api.patch<InstanceExperimentalSettingsWithManaged>("/instance/settings/experimental", patch),
   // fork 31erGER: instance-wide Run Queue pause status and control.

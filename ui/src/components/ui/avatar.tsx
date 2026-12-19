@@ -2,9 +2,21 @@ import * as React from "react"
 import { Avatar as AvatarPrimitive } from "radix-ui"
 import { PASSIVE_REMOTE_IMAGES_ENABLED } from "@paperclipai/shared/privacy-policy"
 
+import { withArtifactThumbnailSize } from "@/components/artifacts/thumbnail-url"
 import { cn } from "@/lib/utils"
 import { canLoadImagePassively } from "@/lib/image-privacy"
 import { useAvatarInitials } from "./avatar-initials"
+
+type AvatarSize = "default" | "xs" | "sm" | "lg"
+
+const AVATAR_THUMBNAIL_SIZES: Record<AvatarSize, number> = {
+  xs: 48,
+  sm: 48,
+  default: 64,
+  lg: 96,
+}
+
+const AvatarSizeContext = React.createContext<AvatarSize>("default")
 
 function Avatar({
   className,
@@ -12,21 +24,23 @@ function Avatar({
   shape = "circle",
   ...props
 }: React.ComponentProps<typeof AvatarPrimitive.Root> & {
-  size?: "default" | "xs" | "sm" | "lg"
+  size?: AvatarSize
   shape?: "circle" | "square"
 }) {
   return (
-    <AvatarPrimitive.Root
-      data-slot="avatar"
-      data-size={size}
-      data-shape={shape}
-      className={cn(
-        "group/avatar relative flex size-8 shrink-0 overflow-hidden select-none data-[size=lg]:size-10 data-[size=sm]:size-6 data-[size=xs]:size-5",
-        shape === "square" ? "rounded-md" : "rounded-full",
-        className
-      )}
-      {...props}
-    />
+    <AvatarSizeContext.Provider value={size}>
+      <AvatarPrimitive.Root
+        data-slot="avatar"
+        data-size={size}
+        data-shape={shape}
+        className={cn(
+          "group/avatar relative flex size-8 shrink-0 overflow-hidden select-none data-[size=lg]:size-10 data-[size=sm]:size-6 data-[size=xs]:size-5",
+          shape === "square" ? "rounded-md" : "rounded-full",
+          className
+        )}
+        {...props}
+      />
+    </AvatarSizeContext.Provider>
   )
 }
 
@@ -34,16 +48,25 @@ function AvatarImage({
   className,
   src,
   srcSet,
+  thumbnailSize,
   ...props
-}: React.ComponentProps<typeof AvatarPrimitive.Image>) {
-  // Radix preloads before rendering img, so guard before mounting it.
+}: React.ComponentProps<typeof AvatarPrimitive.Image> & {
+  thumbnailSize?: number | false
+}) {
+  const avatarSize = React.useContext(AvatarSizeContext)
+  // Radix preloads before rendering img, so guard before mounting it (fork 31erGER).
   if (!canLoadImagePassively(src)) return null
+  const resolvedSrc =
+    typeof src === "string" && thumbnailSize !== false
+      ? (withArtifactThumbnailSize(src, thumbnailSize ?? AVATAR_THUMBNAIL_SIZES[avatarSize]) ?? src)
+      : src
+
   return (
     <AvatarPrimitive.Image
       data-slot="avatar-image"
       className={cn("aspect-square size-full object-cover", className)}
       {...props}
-      src={src}
+      src={resolvedSrc}
       srcSet={PASSIVE_REMOTE_IMAGES_ENABLED ? srcSet : undefined}
     />
   )
