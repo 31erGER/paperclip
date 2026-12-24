@@ -216,15 +216,15 @@ function normalizeBoardColumnPageSize(value: unknown): BoardColumnPageSize {
     : KANBAN_COLUMN_DEFAULT_PAGE_SIZE;
 }
 
-function normalizeIssueViewState(value: unknown): IssueViewState {
+// fork 31erGER (SOF-219): keep the saved workspace selection — the row
+// workspace column is its filter control (with toggle-off). `initialWorkspaces`
+// from the page address still overrides when present (getInitialWorkspaceViewState).
+export function normalizeIssueViewState(value: unknown): IssueViewState {
   const parsed = value && typeof value === "object" ? value as Partial<IssueViewState> : {};
   return {
     ...defaultViewState,
     ...parsed,
     ...normalizeIssueFilterState(parsed),
-    // A saved workspace selection has no filter control. Drop it on load.
-    // `initialWorkspaces` from the page address is applied after this.
-    workspaces: [],
     sortField: ISSUE_SORT_FIELDS.includes(parsed.sortField as IssueSortField)
       ? parsed.sortField as IssueSortField
       : defaultViewState.sortField,
@@ -263,7 +263,7 @@ function getInitialViewState(
   };
 }
 
-function getInitialWorkspaceViewState(
+export function getInitialWorkspaceViewState(
   stored: { viewState: IssueViewState; source: "current" | "legacy" | "default" },
   initialAssignees?: string[],
   initialWorkspaces?: string[],
@@ -278,6 +278,12 @@ function getInitialWorkspaceViewState(
   // view's definition, so it wins over whatever the last session persisted.
   // `undefined` means "no preset" and leaves the stored statuses alone.
   return initialStatuses ? { ...scoped, statuses: initialStatuses } : scoped;
+}
+
+// fork 31erGER (SOF-219): the row workspace column toggles a single-workspace
+// filter — clicking the workspace that already fills the selection clears it.
+export function nextWorkspaceFilterSelection(current: string[], workspaceId: string): string[] {
+  return current.length === 1 && current[0] === workspaceId ? [] : [workspaceId];
 }
 
 function getIssueColumnsStorageKey(key: string): string {
@@ -1884,8 +1890,8 @@ function StreamlinedIssuesList({
   }, [newIssueDefaults, openNewIssue]);
 
   const filterToWorkspace = useCallback((workspaceId: string) => {
-    updateView({ workspaces: [workspaceId] });
-  }, [updateView]);
+    updateView({ workspaces: nextWorkspaceFilterSelection(viewState.workspaces, workspaceId) });
+  }, [updateView, viewState.workspaces]);
 
   const setIssueColumns = useCallback((next: InboxIssueColumn[]) => {
     const normalized = normalizeInboxIssueColumns(next);

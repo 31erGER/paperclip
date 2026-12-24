@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExecutionWorkspaceSummary, Issue } from "@paperclipai/shared";
 import { queryKeys } from "@/lib/queryKeys";
+import { taskCollectionPreferencesStorageKey } from "@/lib/task-collection-preferences";
 import {
   getInitialWorkspaceViewState,
   IssuesList,
@@ -157,38 +158,46 @@ describe("IssuesList workspace filter restore + toggle-off", () => {
     </QueryClientProvider>,
   ));
 
+  const preferencesKey = taskCollectionPreferencesStorageKey({
+    companyId: "company-1",
+    collectionKey: "paperclip:issues-view",
+  });
+  const seedPreferences = (viewState: Record<string, unknown>, columns: string[]) =>
+    localStorage.setItem(preferencesKey, JSON.stringify({
+      version: 1,
+      companyId: "company-1",
+      collectionKey: "paperclip:issues-view",
+      viewState: { viewMode: "list", groupBy: "none", nestingEnabled: false, ...viewState },
+      viewStateSource: "stored",
+      columns,
+    }));
+
   const visibleTitles = () =>
     [...container.querySelectorAll("[data-task-title]")].map((el) => el.textContent);
   const workspaceButton = () =>
     [...container.querySelectorAll("button")].find((button) => button.textContent === "Alpha");
 
   it("restores the saved workspace filter on a plain revisit and toggles it off again", async () => {
-    localStorage.setItem(
-      "paperclip:task-collection:v1:company-1:paperclip:issues-view",
-      JSON.stringify({
-        version: 1,
-        companyId: "company-1",
-        collectionKey: "paperclip:issues-view",
-        viewState: { workspaces: ["ws-alpha"], viewMode: "list", groupBy: "none", nestingEnabled: false },
-        viewStateSource: "stored",
-        columns: ["status", "id", "updated", "workspace"],
-      }),
-    );
+    seedPreferences({ workspaces: ["ws-alpha"] }, ["status", "id", "updated", "workspace"]);
     await renderList();
     expect(visibleTitles()).toEqual(["Workspace task"]);
+    // Wait for the workspace summary query to resolve so the row button exists.
+    await vi.waitFor(() => expect(workspaceButton()).toBeTruthy());
     // Clicking the same workspace again clears the restored filter.
     await act(async () => workspaceButton()!.click());
     expect(visibleTitles()).toEqual(["Workspace task", "Loose task"]);
   });
 
   it("toggles the workspace filter on and off from the row workspace cell and persists it", async () => {
+    // The workspace column must be enabled (user preference) for the cell to be clickable.
+    seedPreferences({}, ["status", "id", "updated", "workspace"]);
     await renderList();
     expect(visibleTitles()).toEqual(["Workspace task", "Loose task"]);
+    // Wait for the workspace summary query to resolve so the row button exists.
+    await vi.waitFor(() => expect(workspaceButton()).toBeTruthy());
     await act(async () => workspaceButton()!.click());
     expect(visibleTitles()).toEqual(["Workspace task"]);
-    const saved = JSON.parse(
-      localStorage.getItem("paperclip:task-collection:v1:company-1:paperclip:issues-view") ?? "{}",
-    );
+    const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? "{}");
     expect(saved.viewState.workspaces).toEqual(["ws-alpha"]);
     await act(async () => workspaceButton()!.click());
     expect(visibleTitles()).toEqual(["Workspace task", "Loose task"]);
