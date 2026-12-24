@@ -2360,6 +2360,27 @@ export function IssueProperties({
           </PropertyRow>
         )}
 
+        {/* fork 31erGER: CEO/operator-declared independence — parallelizable tasks may
+            claim run slots alongside others; others run alone. Never overrides dependency readiness. */}
+        <PropertyRow label="Parallelizable">
+          <div className="flex min-w-0 flex-col items-start gap-1">
+            <ToggleSwitch
+              checked={Boolean(issue.parallelizable)}
+              onCheckedChange={(next) => onUpdate({ parallelizable: next })}
+              aria-label="Parallelizable"
+              data-testid="issue-parallelizable-toggle"
+            />
+            <span className="text-xs text-muted-foreground">
+              Runs alongside other tasks up to the instance limit.
+            </span>
+            {issue.parallelizable && blockedByRelations.some((relation) => relation.status !== "done") ? (
+              <span className="text-xs text-destructive">
+                Has unfinished blockers — still waits for dependencies to finish.
+              </span>
+            ) : null}
+          </div>
+        </PropertyRow>
+
         <PropertyPicker
           inline={inline}
           label="Assignee"

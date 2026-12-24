@@ -45,7 +45,7 @@ import { PluginSlotOutlet } from "@/plugins/slots";
 import { PluginLauncherOutlet } from "@/plugins/launchers";
 import { SidebarCompanyMenu } from "./SidebarCompanyMenu.production";
 import { useShowCostMetrics } from "@/hooks/useDeploymentProfile";
-import { SidebarActiveRuns } from "./AgentActiveRunJump"; // fork 31erGER
+import { SidebarQueuePeek } from "./SidebarQueuePeek"; // fork 31erGER
 
 export function Sidebar() {
   const showCostMetrics = useShowCostMetrics();
@@ -172,8 +172,8 @@ export function Sidebar() {
           {conferenceRoomChatEnabled ? (
             <SidebarNavItem to="/board-chat" label="Conference Room" icon={MessagesSquare} />
           ) : null}
-          {/* fork 31erGER: honest active-now list with 1-click jump to active task/chat */}
-          <SidebarActiveRuns liveRuns={liveRuns} />
+          {/* fork 31erGER: mini global queue peek — slots + queued tasks across companies */}
+          <SidebarQueuePeek />
         </div>
 
         <SidebarSection label="Work" collapsible={{ open: workOpen, onOpenChange: setWorkOpen }}>

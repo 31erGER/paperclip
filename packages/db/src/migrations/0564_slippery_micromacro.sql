@@ -1,0 +1,1 @@
+ALTER TABLE "issues" ADD COLUMN "parallelizable" boolean DEFAULT false NOT NULL;

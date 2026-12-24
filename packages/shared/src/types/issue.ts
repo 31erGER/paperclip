@@ -974,6 +974,8 @@ export interface Issue {
   scope?: IssueScope;
   workMode: IssueWorkMode;
   priority: IssuePriority;
+  /** fork 31erGER: operator/CEO-declared independence; see issues.parallelizable. */
+  parallelizable?: boolean;
   reviewPolicy: IssueReviewPolicy | null;
   assigneeAgentId: string | null;
   assigneeUserId: string | null;

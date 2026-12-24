@@ -920,6 +920,9 @@ const createIssueBaseSchema = z.object({
   workMode: z.enum(ISSUE_WORK_MODES).optional().default("standard"),
   harnessKind: z.enum(ISSUE_HARNESS_KINDS).optional().nullable(),
   priority: z.enum(ISSUE_PRIORITIES).optional().default("medium"),
+  // fork 31erGER: CEO/operator-declared independence. Parallelizable tasks may run
+  // concurrently up to maxConcurrentAgentRuns; others claim only when no run is active.
+  parallelizable: z.boolean().optional().default(false),
   reviewPolicy: z.enum(ISSUE_REVIEW_POLICIES).optional().nullable(),
   assigneeAgentId: z.string().guid().optional().nullable(),
   assigneeUserId: z.string().optional().nullable(),

@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   steerQueuedComment: vi.fn(),
   interruptQueuedComments: vi.fn(),
   discardQueuedComment: vi.fn(),
+  updateIssue: vi.fn(),
   getGeneral: vi.fn(),
   getRunQueuePause: vi.fn(),
   updateRunQueuePause: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock("@/api/issues", () => ({
     steerQueuedComment: mocks.steerQueuedComment,
     interruptQueuedComments: mocks.interruptQueuedComments,
     discardQueuedComment: mocks.discardQueuedComment,
+    update: mocks.updateIssue,
   },
 }));
 vi.mock("@/api/instanceSettings", () => ({
@@ -217,7 +219,7 @@ function makeDoneRun(overrides: Partial<HeartbeatRun>): HeartbeatRun {
 }
 
 describe("buildRunQueueView & buildQueuedMessageItems", () => {
-  it("maps worker and express slots, assigns backend priority positions, and orders waiting runs newest-first", () => {
+  it("maps permanent and parallel slots, assigns backend priority positions, and orders waiting runs newest-first", () => {
     const view = buildRunQueueView({
       companies: [companyAlpha, companyBeta],
       runsByCompanyId: new Map([
@@ -297,10 +299,10 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     });
 
     expect(view.slots).toHaveLength(2);
-    expect(view.slots[0]?.kind).toBe("worker");
+    expect(view.slots[0]?.kind).toBe("base");
     expect(view.slots[0]?.item?.id).toBe("r-worker");
     expect(view.slots[0]?.item?.href).toBe("/ALP/issues/issue-1");
-    expect(view.slots[1]?.kind).toBe("express");
+    expect(view.slots[1]?.kind).toBe("parallel");
     expect(view.slots[1]?.item?.id).toBe("r-ceo-chat");
     expect(view.slots[1]?.item?.href).toBe("/ALP/chats/director");
 
@@ -312,6 +314,49 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     ]);
     expect(view.queued.map((item) => item.queuePosition)).toEqual([1, 3, 2]);
     expect(view.queued[1]?.href).toBe("/BET/issues/issue-b1");
+  });
+
+  it("shows 1 permanent + 3 parallel slots at a limit of 4", () => {
+    const view = buildRunQueueView({
+      companies: [companyAlpha],
+      runsByCompanyId: new Map([
+        [
+          companyAlpha.id,
+          [
+            makeRun({
+              id: "r-base",
+              status: "running",
+              agentId: engAgent.id,
+              agentName: engAgent.name,
+              issueId: "issue-1",
+              startedAt: "2026-01-01T00:00:00Z",
+            }),
+            makeRun({
+              id: "r-parallel",
+              status: "running",
+              agentId: engAgent.id,
+              agentName: engAgent.name,
+              issueId: "issue-2",
+              startedAt: "2026-01-01T00:01:00Z",
+            }),
+          ],
+        ],
+      ]),
+      agentsByCompanyId: new Map([[companyAlpha.id, [ceoAgent, engAgent]]]),
+      chatsByCompanyId: new Map([[companyAlpha.id, []]]),
+      issuesById: new Map([
+        ["issue-1", { id: "issue-1", identifier: "ALP-1", title: "Base task" }],
+        ["issue-2", { id: "issue-2", identifier: "ALP-2", title: "Parallel task", parallelizable: true }],
+      ]),
+      effectiveLimit: 4,
+    });
+    expect(view.slots).toHaveLength(4);
+    expect(view.slots.map((slot) => slot.kind)).toEqual(["base", "parallel", "parallel", "parallel"]);
+    expect(view.slots[0]?.item?.id).toBe("r-base");
+    expect(view.slots[1]?.item?.id).toBe("r-parallel");
+    expect(view.slots[1]?.item?.parallelizable).toBe(true);
+    expect(view.slots[2]?.item).toBeNull();
+    expect(view.slots[3]?.item).toBeNull();
   });
 
   it("places the latest queued item above #1 when #1 was queued earlier", () => {
@@ -507,12 +552,12 @@ describe("buildRunQueueView & buildQueuedMessageItems", () => {
     expect(hidden.queued.map((r) => r.id)).toEqual(["r-task-queued"]);
     // Real backend dispatch position (#2 behind the hidden #1 heartbeat) is preserved.
     expect(hidden.queued[0]?.queuePosition).toBe(2);
-    // Worker slot 1 stays truthfully marked as occupied by a hidden heartbeat, while Express keeps CEO chat.
+    // Permanent slot 1 stays truthfully marked as occupied by a hidden heartbeat, while the parallel slot keeps CEO chat.
     expect(hidden.slots).toHaveLength(2);
-    expect(hidden.slots[0]?.kind).toBe("worker");
+    expect(hidden.slots[0]?.kind).toBe("base");
     expect(hidden.slots[0]?.item).toBeNull();
     expect(hidden.slots[0]?.hiddenHeartbeat).toBe(true);
-    expect(hidden.slots[1]?.kind).toBe("express");
+    expect(hidden.slots[1]?.kind).toBe("parallel");
     expect(hidden.slots[1]?.item?.id).toBe("r-ceo-chat");
 
     // Unlimited capacity hides heartbeat slots cleanly without leaving busy placeholders.
@@ -725,6 +770,7 @@ describe("RunQueue page", () => {
       } as IssueQueuedCommentQueue;
     });
     mocks.cancelRun.mockResolvedValue({ id: "r-queued", status: "cancelled" });
+    mocks.updateIssue.mockResolvedValue({});
     mocks.listRuns.mockResolvedValue([]);
     mocks.issueSummaries.mockResolvedValue([]);
     mocks.steerQueuedComment.mockResolvedValue({});
@@ -849,6 +895,54 @@ describe("RunQueue page", () => {
     );
   });
 
+  it("toggles parallelizable on a queued task run", async () => {
+    mocks.issuesGet.mockImplementation(async (issueId: string) => ({
+      id: issueId,
+      companyId: companyBeta.id,
+      identifier: "BET-9",
+      title: "Queued research task",
+      assigneeAgentId: betaAgent.id,
+      parallelizable: false,
+    }));
+    mocks.liveRunsForCompany.mockImplementation(async (companyId: string) =>
+      companyId === companyBeta.id
+        ? [
+            makeRun({
+              id: "r-queued",
+              status: "queued",
+              startedAt: null,
+              agentId: betaAgent.id,
+              agentName: betaAgent.name,
+              issueId: "issue-b1",
+            }),
+          ]
+        : [],
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <RunQueue />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="queue-item-parallelizable-toggle-r-queued"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle?.textContent).toContain("Make parallelizable");
+    await act(async () => {
+      toggle?.click();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(mocks.updateIssue).toHaveBeenCalledWith("issue-b1", { parallelizable: true });
+  });
+
   it("indicates paused state, marks parked active slot, and resumes when Play is pressed", async () => {
     mocks.liveRunsForCompany.mockImplementation(async (companyId: string) => {
       if (companyId === companyAlpha.id) {
@@ -970,7 +1064,7 @@ describe("RunQueue page", () => {
       "Waiting Run Queue (1)",
     );
     expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="queue-slot-worker-1"]')?.getAttribute("data-slot-state")).toBe("occupied");
+    expect(container.querySelector('[data-testid="queue-slot-base-1"]')?.getAttribute("data-slot-state")).toBe("occupied");
 
     // Hide heartbeats
     await act(async () => {
@@ -987,7 +1081,7 @@ describe("RunQueue page", () => {
     expect(container.querySelector('[data-testid="queue-running-hidden-heartbeats"]')?.textContent).toContain("+1 heartbeat hidden");
     expect(container.querySelector('[data-testid="queue-waiting-hidden-heartbeats"]')?.textContent).toContain("+1 heartbeat hidden");
     expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).toBeNull();
-    const workerSlot = container.querySelector('[data-testid="queue-slot-worker-1"]');
+    const workerSlot = container.querySelector('[data-testid="queue-slot-base-1"]');
     expect(workerSlot?.getAttribute("data-slot-state")).toBe("hidden-heartbeat");
     expect(workerSlot?.textContent).toContain("Occupied by a hidden heartbeat.");
 
@@ -1032,7 +1126,7 @@ describe("RunQueue page", () => {
     );
     expect(localStorage.getItem(RUN_QUEUE_SHOW_HEARTBEATS_STORAGE_KEY)).toBe("true");
     expect(container.querySelector('[data-testid="queue-item-r-hb-queued"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="queue-slot-worker-1"]')?.getAttribute("data-slot-state")).toBe("occupied");
+    expect(container.querySelector('[data-testid="queue-slot-base-1"]')?.getAttribute("data-slot-state")).toBe("occupied");
 
     // Clicking the surrounding label also toggles cleanly without double-firing
     const labelEl = container.querySelector<HTMLLabelElement>('label[for="queue-show-heartbeats-toggle"]');

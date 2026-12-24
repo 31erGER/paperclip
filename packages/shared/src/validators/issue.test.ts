@@ -56,6 +56,14 @@ describe("issue validators", () => {
     expect(updateIssueSchema.parse({}).expectedExecutionPolicy).toBeUndefined();
     expect(updateIssueSchema.safeParse({ expectedExecutionPolicy: [] }).success).toBe(false);
   });
+  it("defaults parallelizable to false on create and leaves it unset on update", () => {
+    expect(createIssueSchema.parse({ title: "Independent" }).parallelizable).toBe(false);
+    expect(createIssueSchema.parse({ title: "Independent", parallelizable: true }).parallelizable).toBe(true);
+    expect(createIssueSchema.safeParse({ title: "Bad", parallelizable: "yes" }).success).toBe(false);
+    expect(updateIssueSchema.parse({}).parallelizable).toBeUndefined();
+    expect(updateIssueSchema.parse({ parallelizable: true }).parallelizable).toBe(true);
+    expect(updateIssueSchema.parse({ parallelizable: false }).parallelizable).toBe(false);
+  });
   it("accepts private visibility without adding defaults to updates", () => {
     expect(createIssueSchema.parse({ title: "Private", visibility: "private" }).visibility).toBe("private");
     expect(createIssueSchema.parse({ title: "Open" }).visibility).toBe("open");

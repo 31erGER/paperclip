@@ -40,7 +40,8 @@ import { PinnedNavigationList, type PinnedNavigationItem } from "./PinnedNavigat
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 import { NavigationPinButton, type PinControls } from "./NavigationPinButton";
 import { SidebarProjectTasks } from "./SidebarProjectTasks";
-import { SidebarActiveRuns, useCompanyLiveRuns } from "./AgentActiveRunJump"; // fork 31erGER
+import { useCompanyLiveRuns } from "./AgentActiveRunJump"; // fork 31erGER
+import { SidebarQueuePeek } from "./SidebarQueuePeek"; // fork 31erGER
 import { isWaitingToStart } from "@/lib/agent-queue-wait"; // fork 31erGER
 
 const NO_AGENTS: readonly Agent[] = [];
@@ -269,8 +270,8 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
           <SidebarNavItem className="design-sidebar-item" to="/queue" label="Queue" icon={ListOrdered} badge={queuedRunCount} badgeLabel="queued runs" /> {/* fork 31erGER */}
           {orderedPins.length > 0 && <PinnedNavigationList key={`${companyId}:${userId}`} items={orderedPins} userId={userId} onReorder={pinnedNavigation.reorder} onUnpin={pinnedNavigation.toggle} />}
         </div>
-        {/* fork 31erGER: honest active-now list with 1-click jump to active task/chat */}
-        <SidebarActiveRuns liveRuns={liveRuns} agents={agents.data} chats={chats.data} />
+        {/* fork 31erGER: mini global queue peek — slots + queued tasks across companies */}
+        <SidebarQueuePeek />
         <Flyout open={moreOpen} onOpenChange={setMoreOpen}>
           <FlyoutTrigger asChild><button type="button" aria-label="More workspace pages" className="design-sidebar-item flex w-auto items-center gap-2.5 rounded-lg py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="size-4 shrink-0" /><span>More</span></button></FlyoutTrigger>
           <FlyoutContent ref={moreContentRef} tabIndex={-1} onOpenAutoFocus={(event) => { event.preventDefault(); moreContentRef.current?.focus(); }} side={isMobile ? "bottom" : "right"} align="start" className="w-56 p-1" aria-label="More workspace pages">

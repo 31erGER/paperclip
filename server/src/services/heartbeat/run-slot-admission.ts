@@ -1,11 +1,10 @@
-import { agents, heartbeatRuns, type Db } from "@paperclipai/db";
+import { agents, heartbeatRuns, issues, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { maxConcurrentRunsSql } from "./timer-policy.js";
 import {
   assertInstanceRunSlotFree,
   InstanceRunSlotsFull,
-  isExpressSlotEligible,
 } from "./instance-run-slots.js";
 
 export class AgentRunSlotsFull extends Error {
@@ -17,7 +16,7 @@ export class AgentRunSlotsFull extends Error {
 
 type ClaimingRun = Pick<
   typeof heartbeatRuns.$inferSelect,
-  "id" | "companyId" | "agentId" | "retryOfRunId" | "contextSnapshot"
+  "id" | "companyId" | "agentId" | "retryOfRunId" | "contextSnapshot" | "issueId"
 > & {
   invocationSource?: string | null;
   triggerDetail?: string | null;
@@ -38,17 +37,21 @@ export async function assertAgentRunSlotFree(tx: Pick<Db, "select" | "execute">,
   const count = Number(running?.count ?? 0);
   const limit = Number(agent.limit);
   if (count >= limit) throw new AgentRunSlotsFull(run.agentId, count, limit);
-  // Fork 31erGER: instance-wide run limit with +1 reserved express slot for
-  // direct board messages to CEO/coordinator or explicitly promoted ("Send now") runs.
-  const express = isExpressSlotEligible({
-    invocationSource: run.invocationSource,
-    triggerDetail: run.triggerDetail,
-    contextSnapshot: (run.contextSnapshot as Record<string, unknown> | null) ?? null,
-    agentRole: agent.role,
-    agentReportsTo: agent.reportsTo,
-  });
+  // Fork 31erGER: task runs inherit the issue's parallelizable flag. Only the
+  // heartbeatRuns.issueId column counts; non-task runs use the plain limit.
+  let parallelizable: boolean | undefined;
+  if (run.issueId) {
+    const [issue] = await tx
+      .select({ parallelizable: issues.parallelizable })
+      .from(issues)
+      .where(and(eq(issues.id, run.issueId), eq(issues.companyId, run.companyId)))
+      .limit(1);
+    if (issue) parallelizable = issue.parallelizable;
+  }
+  // Fork 31erGER: instance-wide limit for every run (no express +1 bonus);
+  // express/Tier 0-1 priority only affects dispatch order in queue.ts.
   try {
-    await assertInstanceRunSlotFree(tx, replaced, undefined, { express });
+    await assertInstanceRunSlotFree(tx, replaced, undefined, { parallelizable });
   } catch (error) {
     if (error instanceof InstanceRunSlotsFull) throw new AgentRunSlotsFull(run.agentId, error.running, error.limit);
     throw error;

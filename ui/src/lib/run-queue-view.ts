@@ -14,8 +14,6 @@ import type { LiveRunForIssue } from "@/api/heartbeats";
 import { isWaitingToStart } from "@/lib/agent-queue-wait";
 import { agentRouteRef } from "@/lib/utils";
 
-export const EXPRESS_STEERING_EXTRA_SLOTS = 1;
-
 export type QueuePriorityTier = 1 | 2 | 3;
 
 export interface QueuePriorityMeta {
@@ -58,6 +56,8 @@ export interface QueueRunItem {
   issueId: string | null;
   issueIdentifier: string | null;
   issueTitle: string | null;
+  /** fork 31erGER: issue.parallelizable; false for non-task runs / unknown issues. */
+  parallelizable: boolean;
   location: "chat" | "task" | "run";
   /** True for standalone or timer-triggered heartbeat runs (no chat or task). */
   isHeartbeat: boolean;
@@ -117,7 +117,8 @@ export interface QueuedMessageItem {
 export interface VisualQueueSlot {
   key: string;
   label: string;
-  kind: "worker" | "express";
+  /** fork 31erGER: first slot is permanent; remaining slots are parallel (parallelizable / direct messages). */
+  kind: "base" | "parallel";
   item: QueueRunItem | null;
   /** True when a hidden heartbeat run currently occupies this fixed slot. */
   hiddenHeartbeat?: boolean;
@@ -128,7 +129,6 @@ export interface RunQueueViewModel {
   queued: QueueRunItem[];
   slots: VisualQueueSlot[];
   effectiveLimit: number | null;
-  maxWithExpress: number | null;
   activeCompanyCount: number;
   totalHeartbeatCount: number;
   hiddenRunningHeartbeatCount: number;
@@ -279,7 +279,7 @@ export function buildRunQueueView(input: {
   runsByCompanyId: ReadonlyMap<string, readonly LiveRunForIssue[]>;
   agentsByCompanyId: ReadonlyMap<string, readonly Agent[]>;
   chatsByCompanyId: ReadonlyMap<string, readonly Pick<Issue, "id" | "conversationAgentId">[]>;
-  issuesById: ReadonlyMap<string, Pick<Issue, "id" | "identifier" | "title">>;
+  issuesById: ReadonlyMap<string, Pick<Issue, "id" | "identifier" | "title" | "parallelizable">>;
   commentsById?: ReadonlyMap<string, Pick<IssueComment, "id" | "body" | "createdAt">>;
   effectiveLimit: number | null;
   scopeCompanyId?: string | null;
@@ -340,6 +340,7 @@ export function buildRunQueueView(input: {
         issueId: run.issueId ?? null,
         issueIdentifier: issue?.identifier ?? null,
         issueTitle: issue?.title ?? null,
+        parallelizable: issue?.parallelizable ?? false,
         location,
         isHeartbeat,
         href: buildItemHref(company.issuePrefix, location, run, agent),
@@ -413,10 +414,6 @@ export function buildRunQueueView(input: {
   });
 
   const slots = buildVisualSlots(allRunning, input.effectiveLimit, showHeartbeats);
-  const maxWithExpress =
-    input.effectiveLimit === null
-      ? null
-      : input.effectiveLimit + EXPRESS_STEERING_EXTRA_SLOTS;
 
   const hiddenRunningHeartbeatCount = showHeartbeats ? 0 : runningHeartbeatCount;
   const hiddenQueuedHeartbeatCount = showHeartbeats ? 0 : queuedHeartbeatCount;
@@ -426,7 +423,6 @@ export function buildRunQueueView(input: {
     queued,
     slots,
     effectiveLimit: input.effectiveLimit,
-    maxWithExpress,
     activeCompanyCount: companiesWithActivity.size,
     totalHeartbeatCount: runningHeartbeatCount + queuedHeartbeatCount,
     hiddenRunningHeartbeatCount,
@@ -665,45 +661,9 @@ function buildVisualSlots(
   effectiveLimit: number | null,
   showHeartbeats: boolean,
 ): VisualQueueSlot[] {
-  if (effectiveLimit === null) {
-    const visibleRunning = showHeartbeats
-      ? running
-      : running.filter((item) => !item.isHeartbeat);
-    if (visibleRunning.length === 0) {
-      return [{ key: "worker-1", label: "Slot 1", kind: "worker", item: null }];
-    }
-    return visibleRunning.map((item, idx) => ({
-      key: `worker-${idx + 1}`,
-      label: `Slot ${idx + 1}`,
-      kind: "worker" as const,
-      item,
-    }));
-  }
-
-  let expressItem: QueueRunItem | null = null;
-  const workerItems: QueueRunItem[] = [];
-
-  const hasNonExpress = running.some((item) => !item.priorityMeta.expressEligible);
-  for (const item of running) {
-    const preferExpress =
-      expressItem === null &&
-      item.priorityMeta.expressEligible &&
-      (running.length > effectiveLimit || hasNonExpress);
-    if (preferExpress) {
-      expressItem = item;
-    } else if (workerItems.length < effectiveLimit) {
-      workerItems.push(item);
-    } else if (expressItem === null) {
-      expressItem = item;
-    } else {
-      workerItems.push(item);
-    }
-  }
-
-  const visualWorkerCount = Math.max(effectiveLimit, workerItems.length);
-  const cappedWorkerSlots = Math.min(visualWorkerCount, 8);
-  const slots: VisualQueueSlot[] = [];
-
+  // fork 31erGER: slot 1 is permanent (first running item by start order);
+  // every further slot is a parallel slot for parallelizable tasks / direct
+  // messages. Total visible slots = effectiveLimit when finite.
   const maskSlotItem = (item: QueueRunItem | null): Pick<VisualQueueSlot, "item" | "hiddenHeartbeat"> => {
     if (!showHeartbeats && item?.isHeartbeat) {
       return { item: null, hiddenHeartbeat: true };
@@ -711,39 +671,63 @@ function buildVisualSlots(
     return { item };
   };
 
-  for (let i = 0; i < cappedWorkerSlots; i += 1) {
-    const rawItem = workerItems[i] ?? null;
-    if (!showHeartbeats && i >= effectiveLimit && rawItem?.isHeartbeat) {
-      continue;
+  if (effectiveLimit === null) {
+    // Unlimited: hidden heartbeats drop out entirely (no fixed slot grid).
+    const visibleRunning = showHeartbeats
+      ? running
+      : running.filter((item) => !item.isHeartbeat);
+    const slots: VisualQueueSlot[] = [
+      {
+        key: "base-1",
+        label: "Permanent slot 1",
+        kind: "base",
+        ...maskSlotItem(visibleRunning[0] ?? null),
+      },
+    ];
+    for (let i = 1; i < visibleRunning.length; i += 1) {
+      slots.push({
+        key: `parallel-${i + 1}`,
+        label: `Parallel slot ${i + 1}`,
+        kind: "parallel",
+        ...maskSlotItem(visibleRunning[i]!),
+      });
     }
-    slots.push({
-      key: `worker-${i + 1}`,
-      label: `Worker slot ${i + 1}`,
-      kind: "worker",
-      ...maskSlotItem(rawItem),
-    });
+    return slots;
   }
 
-  for (let i = cappedWorkerSlots; i < workerItems.length; i += 1) {
-    const rawItem = workerItems[i]!;
-    if (!showHeartbeats && rawItem.isHeartbeat) {
-      continue;
-    }
+  const baseItem = running[0] ?? null;
+  const rest = [...running.slice(1)].sort((a, b) =>
+    Number(b.priorityMeta.expressEligible) - Number(a.priorityMeta.expressEligible),
+  );
+
+  const slots: VisualQueueSlot[] = [
+    {
+      key: "base-1",
+      label: "Permanent slot 1",
+      kind: "base",
+      ...maskSlotItem(baseItem),
+    },
+  ];
+  const parallelCount = Math.max(0, effectiveLimit - 1);
+  for (let i = 0; i < parallelCount; i += 1) {
     slots.push({
-      key: `worker-${i + 1}`,
-      label: `Worker slot ${i + 1}`,
-      kind: "worker",
-      ...maskSlotItem(rawItem),
+      key: `parallel-${i + 2}`,
+      label: `Parallel slot ${i + 2}`,
+      kind: "parallel",
+      ...maskSlotItem(rest[i] ?? null),
     });
   }
-
-  slots.push({
-    key: "express-1",
-    label: "Express slot (+1)",
-    kind: "express",
-    ...maskSlotItem(expressItem),
-  });
-
+  // Overflow running items beyond the limit (legacy over-capacity) still get a
+  // parallel slot so nothing running is invisible.
+  for (let i = parallelCount; i < rest.length; i += 1) {
+    if (!showHeartbeats && rest[i]!.isHeartbeat) continue;
+    slots.push({
+      key: `parallel-${i + 2}`,
+      label: `Parallel slot ${i + 2}`,
+      kind: "parallel",
+      ...maskSlotItem(rest[i]!),
+    });
+  }
   return slots;
 }
 

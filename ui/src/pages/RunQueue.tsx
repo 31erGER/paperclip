@@ -319,7 +319,7 @@ function SlotCard({
   onCancel: (item: QueueRunItem) => void;
   isPausedAtGate: boolean;
 }) {
-  const isExpress = slot.kind === "express";
+  const isParallel = slot.kind === "parallel";
   const item = slot.item;
 
   if (!item) {
@@ -330,12 +330,12 @@ function SlotCard({
         data-slot-state={isHiddenHeartbeat ? "hidden-heartbeat" : "available"}
         className={cn(
           "flex min-h-32 flex-col justify-between rounded-xl border border-dashed p-4 transition-colors",
-          isExpress ? "border-border bg-muted/15" : "border-border/80 bg-muted/10",
+          isParallel ? "border-border bg-muted/15" : "border-border/80 bg-muted/10",
         )}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            {isExpress ? (
+            {isParallel ? (
               <Zap className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             ) : (
               <Cpu className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -349,8 +349,8 @@ function SlotCard({
         <p className="mt-4 text-xs text-muted-foreground">
           {isHiddenHeartbeat
             ? "Occupied by a hidden heartbeat."
-            : isExpress
-              ? "Reserved for direct coordinator chat & promoted messages."
+            : isParallel
+              ? "Waiting for a parallelizable task or direct message."
               : "Ready for the next queued task."}
         </p>
       </div>
@@ -383,7 +383,7 @@ function SlotCard({
               isPausedAtGate ? "text-(--status-agent-paused)" : "text-(--status-agent-running)",
             )}
           >
-            {isExpress ? <Zap className="size-3 shrink-0" aria-hidden="true" /> : null}
+            {isParallel ? <Zap className="size-3 shrink-0" aria-hidden="true" /> : null}
             <span>{slot.label}</span>
           </span>
           {isPausedAtGate ? (
@@ -419,6 +419,11 @@ function SlotCard({
             <span className="truncate text-sm font-semibold text-foreground">
               {item.agentName}
             </span>
+            {item.parallelizable ? (
+              <Badge variant="secondary" className="shrink-0 text-(length:--text-micro)">
+                Parallelizable
+              </Badge>
+            ) : null}
             <Badge variant="outline" className="shrink-0 text-(length:--text-micro)">
               {item.location === "chat" ? (
                 <span className="inline-flex items-center gap-1">
@@ -661,6 +666,8 @@ function QueuedRow({
   onToggleExpand,
   cancellingId,
   onCancel,
+  togglingParallelizableId,
+  onToggleParallelizable,
 }: {
   item: QueueRunItem;
   showCompanyBadge: boolean;
@@ -669,10 +676,14 @@ function QueuedRow({
   onToggleExpand: () => void;
   cancellingId: string | null;
   onCancel: (item: QueueRunItem) => void;
+  togglingParallelizableId: string | null;
+  onToggleParallelizable: (item: QueueRunItem) => void;
 }) {
   const isNext = item.queuePosition === 1;
   const waited = formatQueueDuration(item.createdAt, nowMs);
   const isCancelling = cancellingId === item.id;
+  const isTogglingParallelizable = togglingParallelizableId === item.id;
+  const isTaskRun = Boolean(item.issueId);
 
   return (
     <div
@@ -719,6 +730,11 @@ function QueuedRow({
               >
                 {item.priorityMeta.label}
               </Badge>
+              {isTaskRun && item.parallelizable ? (
+                <Badge variant="secondary" className="text-(length:--text-micro)">
+                  Parallelizable
+                </Badge>
+              ) : null}
               {showCompanyBadge ? (
                 <Badge variant="secondary" className="gap-1 text-(length:--text-micro)">
                   <Building2 className="size-3" aria-hidden="true" />
@@ -751,6 +767,29 @@ function QueuedRow({
             )}
             <span>Metadata</span>
           </button>
+          {isTaskRun ? (
+            <Button
+              type="button"
+              variant={item.parallelizable ? "secondary" : "outline"}
+              size="xs"
+              disabled={isTogglingParallelizable}
+              onClick={() => onToggleParallelizable(item)}
+              aria-label={
+                item.parallelizable
+                  ? `Remove parallelizable from task for ${item.agentName}`
+                  : `Mark task parallelizable for ${item.agentName}`
+              }
+              data-testid={`queue-item-parallelizable-toggle-${item.id}`}
+            >
+              <span>
+                {isTogglingParallelizable
+                  ? "Updating…"
+                  : item.parallelizable
+                    ? "Parallelizable ✓"
+                    : "Make parallelizable"}
+              </span>
+            </Button>
+          ) : null}
           <Button
             type="button"
             variant="ghost"
@@ -923,6 +962,7 @@ export function RunQueue() {
   const [scope, setScope] = useState<QueueScope>("all");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [togglingParallelizableId, setTogglingParallelizableId] = useState<string | null>(null);
   const [messageBusyKey, setMessageBusyKey] = useState<string | null>(null);
   const [expandedMetaIds, setExpandedMetaIds] = useState<Set<string>>(() => new Set());
   const [expandAllMeta, setExpandAllMeta] = useState(false);
@@ -1005,7 +1045,8 @@ export function RunQueue() {
     queries: queriedCompanies.map((company) => ({
       queryKey: [...queryKeys.liveRuns(company.id), "run-queue-page"] as const,
       queryFn: () => heartbeatsApi.liveRunsForCompany(company.id, { limit: 50 }),
-      refetchInterval: 5_000,
+      // fork 31erGER: 2s poll so slots/queue track runs closely.
+      refetchInterval: 2_000,
     })),
   });
 
@@ -1166,7 +1207,8 @@ export function RunQueue() {
     queries: queuedCommentTargetIssueIds.map((issueId) => ({
       queryKey: ["run-queue-queued-comments", issueId] as const,
       queryFn: () => issuesApi.getQueuedComments(issueId).catch(() => null),
-      refetchInterval: 5_000,
+      // fork 31erGER: 2s poll so queued messages appear promptly.
+      refetchInterval: 2_000,
     })),
   });
 
@@ -1180,7 +1222,7 @@ export function RunQueue() {
   });
 
   const issuesById = useMemo(() => {
-    const map = new Map<string, Pick<Issue, "id" | "companyId" | "identifier" | "title" | "assigneeAgentId">>();
+    const map = new Map<string, Pick<Issue, "id" | "companyId" | "identifier" | "title" | "assigneeAgentId" | "parallelizable">>();
     for (const query of issueQueries) {
       if (query.data) map.set(query.data.id, query.data);
     }
@@ -1371,6 +1413,38 @@ export function RunQueue() {
     },
   });
 
+  // fork 31erGER: elevate a queued task to parallelizable (or back) so its run may
+  // claim a slot alongside others up to the instance limit; unmarked tasks run alone.
+  const parallelizableMutation = useMutation({
+    mutationFn: (item: QueueRunItem) => {
+      if (!item.issueId) throw new Error("Queued run has no task.");
+      return issuesApi.update(item.issueId, { parallelizable: !item.parallelizable });
+    },
+    onMutate: (item) => {
+      setTogglingParallelizableId(item.id);
+    },
+    onSuccess: async (_data, item) => {
+      if (item.issueId) {
+        await queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(item.issueId) });
+      }
+      pushToast({
+        title: item.parallelizable ? "Task no longer parallelizable" : "Task marked parallelizable",
+        body: `${item.agentName} · ${itemHeadline(item)}`,
+        tone: "success",
+      });
+    },
+    onError: (error, item) => {
+      pushToast({
+        title: "Could not update parallelizable",
+        body: error instanceof Error ? error.message : item.agentName,
+        tone: "error",
+      });
+    },
+    onSettled: () => {
+      setTogglingParallelizableId(null);
+    },
+  });
+
   const steerMessageMutation = useMutation({
     mutationFn: (msg: QueuedMessageItem) => {
       if (!msg.targetRunId) throw new Error("No active run to steer.");
@@ -1530,7 +1604,9 @@ export function RunQueue() {
   const capacityLabel =
     effectiveLimit === null
       ? "Unlimited parallel runs"
-      : `${effectiveLimit} worker ${effectiveLimit === 1 ? "slot" : "slots"} + 1 express slot`;
+      : effectiveLimit === 1
+        ? "1 permanent slot"
+        : `1 permanent slot + ${effectiveLimit - 1} parallel ${effectiveLimit - 1 === 1 ? "slot" : "slots"}`;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 pb-8">
@@ -1717,7 +1793,7 @@ export function RunQueue() {
               {view.running.length}
             </span>
             <span className="text-xs text-muted-foreground">
-              {view.maxWithExpress !== null ? `of ${view.maxWithExpress} max` : "active"}
+              {view.effectiveLimit !== null ? `of ${view.effectiveLimit} max` : "active"}
             </span>
           </div>
           {view.hiddenRunningHeartbeatCount > 0 ? (
@@ -1786,7 +1862,9 @@ export function RunQueue() {
             <span className="text-xs text-muted-foreground">
               {[
                 view.effectiveLimit !== null
-                  ? `Worker limit: ${view.effectiveLimit} · Express reserve: +1`
+                  ? view.effectiveLimit === 1
+                    ? "Permanent slot: 1 · Parallel slots: 0"
+                    : `Permanent slot: 1 · Parallel slots: ${view.effectiveLimit - 1}`
                   : null,
                 view.hiddenRunningHeartbeatCount > 0
                   ? `${view.hiddenRunningHeartbeatCount} ${view.hiddenRunningHeartbeatCount === 1 ? "heartbeat" : "heartbeats"} hidden`
@@ -1958,6 +2036,8 @@ export function RunQueue() {
                 onToggleExpand={() => toggleMetaExpanded(`run:${item.id}`)}
                 cancellingId={cancellingId}
                 onCancel={(target) => cancelMutation.mutate(target)}
+                togglingParallelizableId={togglingParallelizableId}
+                onToggleParallelizable={(target) => parallelizableMutation.mutate(target)}
               />
             ))}
           </div>

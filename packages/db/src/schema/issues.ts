@@ -53,6 +53,9 @@ export const issues = pgTable(
     workMode: text("work_mode").notNull().default("standard"),
     harnessKind: text("harness_kind"),
     priority: text("priority").notNull().default("medium"),
+    // fork 31erGER: operator/CEO-declared independence. Parallelizable tasks may claim
+    // instance run slots concurrently (up to maxConcurrentAgentRuns); others run alone.
+    parallelizable: boolean("parallelizable").notNull().default(false),
     reviewPolicy: text("review_policy").$type<IssueReviewPolicy>(),
     assigneeAgentId: uuid("assignee_agent_id").references(() => agents.id),
     assigneeUserId: text("assignee_user_id"),

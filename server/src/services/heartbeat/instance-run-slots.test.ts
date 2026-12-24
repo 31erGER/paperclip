@@ -3,7 +3,6 @@ import type { Db } from "@paperclipai/db";
 import {
   assertInstanceRunSlotFree,
   InstanceRunSlotsFull,
-  isExpressSlotEligible,
   readInstanceRunLimit,
   runQueuePriorityTier,
 } from "./instance-run-slots.js";
@@ -70,21 +69,55 @@ describe("instance run slots", () => {
     const { tx: normalTx } = fakeTx({ runQueuePaused: true }, 0);
     await expect(assertInstanceRunSlotFree(normalTx, [], "standard")).rejects.toBeInstanceOf(InstanceRunSlotsFull);
 
-    const { tx: expressTx } = fakeTx({ runQueuePaused: true }, 0);
+    const { tx: parallelTx } = fakeTx({ runQueuePaused: true }, 0);
     await expect(
-      assertInstanceRunSlotFree(expressTx, [], "local_only", { express: true }),
+      assertInstanceRunSlotFree(parallelTx, [], "local_only", { parallelizable: true }),
     ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
   });
 
-  it("admits an express/steering run into the +1 reserved slot while 1 background run is active, and caps at limit + 1", async () => {
+  it("caps every run at the limit — no express +1 bonus", async () => {
     const { tx: txWithOne } = fakeTx({}, 1);
     await expect(
-      assertInstanceRunSlotFree(txWithOne, [], "local_only", { express: true }),
+      assertInstanceRunSlotFree(txWithOne, [], "local_only"),
+    ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
+
+    const { tx: txWithThree } = fakeTx({ maxConcurrentAgentRuns: 4 }, 3);
+    await expect(
+      assertInstanceRunSlotFree(txWithThree, [], "local"),
     ).resolves.toBeUndefined();
 
-    const { tx: txWithTwo } = fakeTx({}, 2);
+    const { tx: txWithFour } = fakeTx({ maxConcurrentAgentRuns: 4 }, 4);
     await expect(
-      assertInstanceRunSlotFree(txWithTwo, [], "local_only", { express: true }),
+      assertInstanceRunSlotFree(txWithFour, [], "local"),
+    ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
+  });
+
+  it("runs a non-parallelizable task alone even when the limit allows more", async () => {
+    const { tx: busy } = fakeTx({ maxConcurrentAgentRuns: 4 }, 1);
+    await expect(
+      assertInstanceRunSlotFree(busy, [], "local", { parallelizable: false }),
+    ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
+
+    const { tx: idle } = fakeTx({ maxConcurrentAgentRuns: 4 }, 0);
+    await expect(
+      assertInstanceRunSlotFree(idle, [], "local", { parallelizable: false }),
+    ).resolves.toBeUndefined();
+
+    const { tx: unlimitedBusy } = fakeTx({}, 1);
+    await expect(
+      assertInstanceRunSlotFree(unlimitedBusy, [], "standard", { parallelizable: false }),
+    ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
+  });
+
+  it("lets parallelizable tasks use the configured limit", async () => {
+    const { tx: threeRunning } = fakeTx({ maxConcurrentAgentRuns: 4 }, 3);
+    await expect(
+      assertInstanceRunSlotFree(threeRunning, [], "local", { parallelizable: true }),
+    ).resolves.toBeUndefined();
+
+    const { tx: fourRunning } = fakeTx({ maxConcurrentAgentRuns: 4 }, 4);
+    await expect(
+      assertInstanceRunSlotFree(fourRunning, [], "local", { parallelizable: true }),
     ).rejects.toBeInstanceOf(InstanceRunSlotsFull);
   });
 
@@ -122,9 +155,5 @@ describe("instance run slots", () => {
     expect(workerBoardChat).toBe(2);
     expect(backgroundTask).toBe(3);
 
-    expect(isExpressSlotEligible({ contextSnapshot: { prioritySlot: true }, agentRole: "engineer", agentReportsTo: "ceo-1" })).toBe(true);
-    expect(isExpressSlotEligible({ invocationSource: "on_demand", agentRole: "ceo", agentReportsTo: null })).toBe(true);
-    expect(isExpressSlotEligible({ invocationSource: "on_demand", agentRole: "engineer", agentReportsTo: "ceo-1" })).toBe(false);
-    expect(isExpressSlotEligible({ invocationSource: "assignment", agentRole: "ceo", agentReportsTo: null })).toBe(false);
   });
 });

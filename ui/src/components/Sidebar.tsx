@@ -58,7 +58,7 @@ import { PluginLauncherOutlet } from "@/plugins/launchers";
 import { SidebarCompanyMenu } from "./SidebarCompanyMenu";
 import { primarySidebarStyles } from "./primary-sidebar-styles";
 import { useShowCostMetrics } from "@/hooks/useDeploymentProfile";
-import { SidebarActiveRuns } from "./AgentActiveRunJump"; // fork 31erGER
+import { SidebarQueuePeek } from "./SidebarQueuePeek"; // fork 31erGER
 
 export function Sidebar({ children }: { children?: ReactNode }) {
   const { enabled } = useCoordinatorWorkspaceEnabled();
@@ -227,12 +227,8 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
           {conferenceRoomChatEnabled ? (
             <SidebarNavItem to="/board-chat" label="Conference Room" icon={MessagesSquare} />
           ) : null}
-          {/* fork 31erGER: honest active-now list with 1-click jump to active task/chat */}
-          <SidebarActiveRuns
-            liveRuns={liveRuns}
-            agents={chatNavigation.agents.data}
-            chats={chatNavigation.chats.data}
-          />
+          {/* fork 31erGER: mini global queue peek — slots + queued tasks across companies */}
+          <SidebarQueuePeek />
         </div>
 
         <SidebarSection label="Work" collapsible={{ open: workOpen, onOpenChange: setWorkOpen }}>

@@ -18857,6 +18857,20 @@ export function issueRoutes(
       })();
 
       await queueTaskWatchdogEvaluation(issue, actor.runId);
+      // fork 31erGER: flipping a task to parallelizable may let its queued run
+      // claim a free parallel slot immediately — redrive the queue now instead
+      // of waiting for the next run settle or the 30s redrive safety net.
+      // Admission still refuses the claim when all slots are full.
+      if (req.body.parallelizable === true && existing.parallelizable === false) {
+        await heartbeat
+          .resumeQueuedRunsAfterDrain({ companyId: existing.companyId })
+          .catch((err) =>
+            logger.warn(
+              { err, issueId: existing.id, companyId: existing.companyId },
+              "failed to redrive queue after parallelizable flip",
+            ),
+          );
+      }
       const changes = issueResponse.changes ?? {};
       if (prefersMinimalIssueUpdateResponse(req)) {
         res.setHeader("Preference-Applied", "return=minimal");
@@ -21510,6 +21524,7 @@ export function issueRoutes(
           return saved;
         });
         for (const publication of publications) publishActivity(publication);
+        const conversationAgentId = issue.conversationAgentId;
         const deliverChatComment = async () => {
           // fork 31erGER: if the user sends again while this agent already has a queued run
           // waiting behind another agent, promote it to the +1 express slot; if the agent is
@@ -21519,7 +21534,7 @@ export function issueRoutes(
             .from(heartbeatRuns)
             .where(and(
               eq(heartbeatRuns.companyId, issue.companyId),
-              eq(heartbeatRuns.agentId, issue.conversationAgentId),
+              eq(heartbeatRuns.agentId, conversationAgentId),
               eq(heartbeatRuns.status, "queued"),
               sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issue.id}`,
             ))
@@ -21542,7 +21557,7 @@ export function issueRoutes(
               await promoteQueuedIssueRunToExpressSlot(db, {
                 companyId: issue.companyId,
                 issueId: issue.id,
-                agentId: issue.conversationAgentId,
+                agentId: conversationAgentId,
               });
               await heartbeat.resumeQueuedRunsAfterDrain({ companyId: issue.companyId });
             }
