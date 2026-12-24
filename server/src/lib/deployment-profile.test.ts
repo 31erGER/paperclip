@@ -24,13 +24,13 @@ describe("deployment profile (server)", () => {
   });
 
   it("forces runner, sandbox and hosted-agent flags off in local profiles", () => {
-    const stored = experimental({ enableNativeRunner: true, enableManagedSandboxOnly: true, enableOpenAiDot: true, enableCases: true });
+    const stored = experimental({ enableNativeRunner: true, enableManagedSandboxOnly: true, enableOpenAiDot: true, enableIsolatedWorkspaces: true });
     const local = applyDeploymentProfileExperimentalOverlay(stored, "local");
     expect(local.enableNativeRunner).toBe(false);
     expect(local.enableManagedSandboxOnly).toBe(false);
     expect(local.enableOpenAiDot).toBe(false);
     // Unrelated flags keep their stored value.
-    expect(local.enableCases).toBe(true);
+    expect(local.enableIsolatedWorkspaces).toBe(true);
   });
 
   it("leaves the standard profile untouched", () => {
