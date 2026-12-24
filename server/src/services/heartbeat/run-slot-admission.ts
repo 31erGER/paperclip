@@ -47,6 +47,11 @@ export async function assertAgentRunSlotFree(tx: Pick<Db, "select" | "execute">,
       .where(and(eq(issues.id, run.issueId), eq(issues.companyId, run.companyId)))
       .limit(1);
     if (issue) parallelizable = issue.parallelizable;
+  } else if (run.invocationSource === "timer") {
+    // Fork 31erGER (SOF-207): non-task timer heartbeats are serial by default
+    // — they wait in the queue behind any running run instead of taking a
+    // parallel slot. The issue flag still wins for task-scoped timers.
+    parallelizable = false;
   }
   // Fork 31erGER: instance-wide limit for every run (no express +1 bonus);
   // express/Tier 0-1 priority only affects dispatch order in queue.ts.
