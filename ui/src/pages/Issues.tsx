@@ -46,6 +46,13 @@ import {
   taskView,
   type TaskViewKey,
 } from "../lib/task-views";
+import {
+  loadSavedTasksView,
+  loadTasksSearch,
+  restoreTasksSearchParams,
+  saveTasksSearch,
+  type SavedTasksSearchParams,
+} from "../lib/tasks-view-restore";
 import { useTaskArchiveAction } from "../hooks/useTaskArchiveAction";
 import { useUpdateIssueMutation } from "../hooks/useUpdateIssueMutation";
 import { usePageContentReady } from "../hooks/usePageContentReady";
@@ -96,6 +103,30 @@ export function buildIssuesSearchUrl(currentHref: string, search: string): strin
   }
 
   return `${url.pathname}${url.search}${url.hash}`;
+}
+
+/**
+ * The URL params owned by the Tasks view that first-mount hydration may fill
+ * from the saved view. Explicit values always win.
+ */
+const TASKS_HYDRATION_PARAMS = ["sortField", "updated", "originKind", "q"] as const;
+
+/**
+ * Build the first-mount search params for the Tasks view: fill the URL-owned
+ * settings (sort, Updated filter, routines-only, search) that are missing from
+ * `current` from the saved view. Every explicit URL value wins. Returns null
+ * when nothing should be written: the URL already carries all four params, or
+ * the restore changes nothing.
+ */
+export function buildTasksHydrationParams(
+  current: URLSearchParams,
+  saved: SavedTasksSearchParams,
+): URLSearchParams | null {
+  const anyMissing = TASKS_HYDRATION_PARAMS.some((param) => current.get(param) == null);
+  if (!anyMissing) return null;
+  const next = new URLSearchParams(current);
+  restoreTasksSearchParams(next, saved);
+  return next.toString() === current.toString() ? null : next;
 }
 
 /**
@@ -207,6 +238,24 @@ function OrganizationIssues({
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const fetchNextPageInFlightRef = useRef(false);
+  // fork 31erGER: hydrate the URL-owned Tasks settings (sort, Updated filter,
+  // routines-only, search) once per company, on first mount. A plain revisit
+  // to /issues restores them from the saved view; explicit URL params always
+  // win. Switching Tasks views does not remount this component, so the guard
+  // also keeps mid-session switches clean. Never re-hydrates — that would
+  // resurrect filters the user just cleared.
+  const hydratedCompanyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedCompanyId) return;
+    if (hydratedCompanyRef.current === selectedCompanyId) return;
+    hydratedCompanyRef.current = selectedCompanyId;
+    const saved: SavedTasksSearchParams = {
+      ...loadSavedTasksView(selectedCompanyId),
+      q: loadTasksSearch(selectedCompanyId) ?? undefined,
+    };
+    const hydrated = buildTasksHydrationParams(searchParams, saved);
+    if (hydrated) setSearchParams(hydrated, { replace: true });
+  }, [selectedCompanyId, searchParams, setSearchParams]);
 
   const urlSearch = searchParams.get("q") ?? "";
   const [searchOverride, setSearchOverride] = useState<{ search: string; locationSearch: string } | null>(null);
@@ -267,6 +316,9 @@ function OrganizationIssues({
   const initialWorkspaces = searchParams.getAll("workspace").filter((workspaceId) => workspaceId.length > 0);
   const workspaceIdFilter = initialWorkspaces.length === 1 ? initialWorkspaces[0] : undefined;
   const handleSearchChange = useCallback((search: string) => {
+    // fork 31erGER: remember the last search per company so a plain revisit
+    // can restore it; an empty search clears the key.
+    if (selectedCompanyId) saveTasksSearch(selectedCompanyId, search);
     const nextUrl = buildIssuesSearchUrl(window.location.href, search);
     if (!nextUrl) {
       setSearchOverride(null);
@@ -274,7 +326,7 @@ function OrganizationIssues({
     }
     window.history.replaceState(window.history.state, "", nextUrl);
     setSearchOverride({ search, locationSearch: window.location.search });
-  }, []);
+  }, [selectedCompanyId]);
 
   const { data: agents } = useQuery({
     ...companyAgentsQuery(selectedCompanyId!),

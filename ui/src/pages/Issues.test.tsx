@@ -78,13 +78,13 @@ describe("buildTasksHydrationParams", () => {
   });
 
   it("fills custom-range days only when the effective window is custom", () => {
+    // The explicit window wins and the saved custom days must not leak in;
+    // the restore changes nothing, so the URL is left untouched.
     const explicitWindow = buildTasksHydrationParams(
       new URLSearchParams({ updated: "7d" }),
       { updatedWithin: "custom", updatedFrom: "2026-01-01", updatedTo: "2026-01-31" },
     );
-    expect(explicitWindow?.get("updated")).toBe("7d");
-    expect(explicitWindow?.get("updatedFrom")).toBeNull();
-    expect(explicitWindow?.get("updatedTo")).toBeNull();
+    expect(explicitWindow).toBeNull();
 
     const savedCustomWindow = buildTasksHydrationParams(new URLSearchParams(), {
       updatedWithin: "custom",
