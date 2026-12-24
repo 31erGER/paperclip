@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "@paperclipai/shared";
+import type { SavedTasksSearchParams } from "../lib/tasks-view-restore";
 import {
   ISSUES_ROW_PRESENTATION,
   ISSUES_TOOLBAR_PRESENTATION,
   buildIssuesSearchUrl,
+  buildTasksHydrationParams,
   getNextIssuesPageOffset,
   mergeIssuePagesStable,
   resolveIssuesPresentation,
@@ -24,6 +26,82 @@ describe("buildIssuesSearchUrl", () => {
 
   it("returns null when the URL already matches the current search", () => {
     expect(buildIssuesSearchUrl("http://localhost:3100/issues?q=bug+", "bug ")).toBeNull();
+  });
+});
+
+describe("buildTasksHydrationParams", () => {
+  it("fills the missing URL-owned settings from the saved view on a plain revisit", () => {
+    const saved: SavedTasksSearchParams = {
+      sortField: "updated",
+      sortDir: "desc",
+      updatedWithin: "7d",
+      routineTasksOnly: true,
+      q: "bug",
+    };
+    const next = buildTasksHydrationParams(new URLSearchParams(), saved);
+    expect(next?.get("sortField")).toBe("updated");
+    expect(next?.get("sortDir")).toBe("desc");
+    expect(next?.get("updated")).toBe("7d");
+    expect(next?.get("originKind")).toBe("routine_execution");
+    expect(next?.get("q")).toBe("bug");
+  });
+
+  it("keeps every explicit URL param and fills only the rest", () => {
+    const current = new URLSearchParams({ sortField: "created", q: "x" });
+    const saved: SavedTasksSearchParams = {
+      sortField: "updated",
+      sortDir: "desc",
+      updatedWithin: "7d",
+      routineTasksOnly: true,
+      q: "bug",
+    };
+    const next = buildTasksHydrationParams(current, saved);
+    expect(next?.get("sortField")).toBe("created");
+    expect(next?.get("q")).toBe("x");
+    expect(next?.get("updated")).toBe("7d");
+    expect(next?.get("originKind")).toBe("routine_execution");
+  });
+
+  it("returns null when the URL already carries all four URL-owned settings", () => {
+    const current = new URLSearchParams({
+      sortField: "updated",
+      updated: "7d",
+      originKind: "routine_execution",
+      q: "bug",
+    });
+    expect(buildTasksHydrationParams(current, { sortField: "created" })).toBeNull();
+  });
+
+  it("returns null when the saved view adds nothing, so no URL write is needed", () => {
+    expect(buildTasksHydrationParams(new URLSearchParams(), {})).toBeNull();
+    expect(buildTasksHydrationParams(new URLSearchParams({ q: "bug" }), { q: "  " })).toBeNull();
+  });
+
+  it("fills custom-range days only when the effective window is custom", () => {
+    const explicitWindow = buildTasksHydrationParams(
+      new URLSearchParams({ updated: "7d" }),
+      { updatedWithin: "custom", updatedFrom: "2026-01-01", updatedTo: "2026-01-31" },
+    );
+    expect(explicitWindow?.get("updated")).toBe("7d");
+    expect(explicitWindow?.get("updatedFrom")).toBeNull();
+    expect(explicitWindow?.get("updatedTo")).toBeNull();
+
+    const savedCustomWindow = buildTasksHydrationParams(new URLSearchParams(), {
+      updatedWithin: "custom",
+      updatedFrom: "2026-01-01",
+      updatedTo: "2026-01-31",
+    });
+    expect(savedCustomWindow?.get("updated")).toBe("custom");
+    expect(savedCustomWindow?.get("updatedFrom")).toBe("2026-01-01");
+    expect(savedCustomWindow?.get("updatedTo")).toBe("2026-01-31");
+  });
+
+  it("preserves unrelated params while hydrating", () => {
+    const current = new URLSearchParams({ view: "mine", assignee: "agent-1" });
+    const next = buildTasksHydrationParams(current, { sortField: "updated" });
+    expect(next?.get("view")).toBe("mine");
+    expect(next?.get("assignee")).toBe("agent-1");
+    expect(next?.get("sortField")).toBe("updated");
   });
 });
 
