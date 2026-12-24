@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express, { type Request, type ErrorRequestHandler } from "express";
@@ -149,6 +149,44 @@ it("lets a paired Dot upload without an assignment, with feature and current gra
   finally { await instanceSettingsService(db).updateExperimental({ enableOpenAiDot: true }); }
   await db.update(mcpOauthGrants).set({ revokedAt: new Date() }).where(eq(mcpOauthGrants.id, grant!.id));
   await expect(tools.callTool(principal, "paperclip_dot_set_avatar", { imageBase64 })).rejects.toThrow("authority");
+});
+
+it("lists and previews the configured profile picture folder for board members only", async () => {
+  const f = await fixture();
+  const pfpDir = await mkdtemp(join(tmpdir(), "pfp-route-"));
+  await writeFile(join(pfpDir, "face.png"), "png-bytes");
+  await writeFile(join(pfpDir, "notes.txt"), "no");
+  const previousEnv = process.env.PAPERCLIP_AGENT_PFP_DIR;
+  process.env.PAPERCLIP_AGENT_PFP_DIR = pfpDir;
+  try {
+    const board = { type: "board", source: "session", companyIds: [f.company.id], memberships: [{ companyId: f.company.id, status: "active", membershipRole: "member" }] } as Request["actor"];
+    const list = await request(appFor(board)).get(`/api/companies/${f.company.id}/agent-profile-pictures`).expect(200);
+    expect(list.body).toMatchObject({ configured: true, dirExists: true });
+    expect(list.body.files.map((file: { name: string }) => file.name)).toEqual(["face.png"]);
+    const content = await request(appFor(board)).get(`/api/companies/${f.company.id}/agent-profile-pictures/face.png/content`).expect(200);
+    expect(content.headers["content-type"]).toContain("image/png");
+    expect(Buffer.isBuffer(content.body) ? content.body.toString() : content.text).toBe("png-bytes");
+    await request(appFor(board)).get(`/api/companies/${f.company.id}/agent-profile-pictures/%2E%2E%2Fsecret.png/content`).expect(400);
+    await request(appFor(board)).get(`/api/companies/${f.company.id}/agent-profile-pictures/missing.png/content`).expect(404);
+    await request(appFor({ type: "agent", agentId: f.agent.id, companyId: f.company.id })).get(`/api/companies/${f.company.id}/agent-profile-pictures`).expect(403);
+    await request(appFor({ type: "board", source: "session", companyIds: [f.company.id], memberships: [{ companyId: f.company.id, status: "active", membershipRole: "viewer" }] })).get(`/api/companies/${f.company.id}/agent-profile-pictures`).expect(403);
+  } finally {
+    if (previousEnv === undefined) delete process.env.PAPERCLIP_AGENT_PFP_DIR; else process.env.PAPERCLIP_AGENT_PFP_DIR = previousEnv;
+    await rm(pfpDir, { recursive: true, force: true });
+  }
+});
+
+it("reports the profile picture folder as unconfigured when no path is set", async () => {
+  const f = await fixture();
+  const previousEnv = process.env.PAPERCLIP_AGENT_PFP_DIR;
+  delete process.env.PAPERCLIP_AGENT_PFP_DIR;
+  try {
+    const board = { type: "board", source: "session", companyIds: [f.company.id], memberships: [{ companyId: f.company.id, status: "active", membershipRole: "member" }] } as Request["actor"];
+    const list = await request(appFor(board)).get(`/api/companies/${f.company.id}/agent-profile-pictures`).expect(200);
+    expect(list.body).toEqual({ configured: false, dirExists: false, files: [] });
+  } finally {
+    if (previousEnv !== undefined) process.env.PAPERCLIP_AGENT_PFP_DIR = previousEnv;
+  }
 });
 
 it("redacts HTTP diagnostics containing image bytes", () => {

@@ -42,12 +42,17 @@ export type AgentAvatarBackground = "transparent" | "paperclip-dark";
 export const PAPERCLIP_DARK_AVATAR_BACKGROUND = "#171717";
 export const CHARACTER_STATES = ["rest", "idle", "listening", "thinking", "working", "success", "confused", "sleepy", "loading"] as const;
 export type CharacterState = typeof CHARACTER_STATES[number];
+export const AGENT_AVATAR_SHAPES = ["square", "circle", "rounded", "hexagon", "diamond"] as const;
+export type AgentAvatarShape = typeof AGENT_AVATAR_SHAPES[number];
+
 export const agentAppearanceSchema = z.object({
   schemaVersion: z.literal(1),
   characterVersion: z.literal("cap-v1"),
   paletteId: z.enum(AGENT_PALETTE_IDS),
   /** Company-scoped normalized image, set through the avatar upload service. */
   customAvatarAssetId: z.uuid().optional(),
+  /** Display form of the avatar (CSS only; the stored image is unchanged). Absent = square. */
+  avatarShape: z.enum(AGENT_AVATAR_SHAPES).optional(),
 }).strict();
 export type AgentAppearance = z.infer<typeof agentAppearanceSchema>;
 

@@ -7,6 +7,11 @@ import { forbidden } from "../errors.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { accessService } from "../services/access.js";
 import { setAgentProfileAvatar } from "../services/agent-profile-avatar.js";
+import {
+  listAgentProfilePictures,
+  readAgentProfilePicture,
+  resolveAgentProfilePictureDir,
+} from "../services/agent-profile-picture-library.js";
 
 export function agentProfileAvatarRoutes(db: Db, storage: StorageService) {
   const router = Router();
@@ -31,6 +36,31 @@ export function agentProfileAvatarRoutes(db: Db, storage: StorageService) {
     }
     const actor = getActorInfo(req);
     res.json(await setAgentProfileAvatar(db, storage, companyId, agentId, setAgentAvatarSchema.parse(req.body), actor));
+  });
+
+  // Read-only browsing of the operator-configured profile picture folder.
+  // Board actors with a non-viewer membership only: agent actors and viewers
+  // must not enumerate the server filesystem.
+  function assertProfilePictureBrowser(req: Parameters<typeof assertCompanyAccess>[0], companyId: string) {
+    assertCompanyAccess(req, companyId);
+    if (req.actor.type !== "board"
+      || req.actor.memberships?.find(m => m.companyId === companyId)?.membershipRole === "viewer") {
+      throw forbidden("Operator access required");
+    }
+  }
+
+  router.get("/companies/:companyId/agent-profile-pictures", async (req, res) => {
+    const companyId = z.uuid().parse(req.params.companyId);
+    assertProfilePictureBrowser(req, companyId);
+    res.json(await listAgentProfilePictures(await resolveAgentProfilePictureDir(db)));
+  });
+
+  router.get("/companies/:companyId/agent-profile-pictures/:name/content", async (req, res) => {
+    const companyId = z.uuid().parse(req.params.companyId);
+    assertProfilePictureBrowser(req, companyId);
+    const { body, contentType } = await readAgentProfilePicture(
+      await resolveAgentProfilePictureDir(db), req.params.name);
+    res.type(contentType).set("Cache-Control", "private, no-store").send(body);
   });
   return router;
 }

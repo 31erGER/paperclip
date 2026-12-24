@@ -44,6 +44,12 @@ export interface InstanceGeneralSettings {
    * which defaults to 1 so a single local model server is never overloaded.
    */
   maxConcurrentAgentRuns?: number | null;
+  /**
+   * Server-side folder of agent profile pictures (fork 31erGER). Absolute
+   * path on the server machine, scanned non-recursively for PNG/JPEG/WebP.
+   * Absent or `null` = unconfigured.
+   */
+  agentProfilePictureDir?: string | null;
 }
 
 export interface InstanceExperimentalSettings {

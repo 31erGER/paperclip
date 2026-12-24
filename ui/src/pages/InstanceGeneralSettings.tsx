@@ -194,6 +194,12 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
         onChange={(next) => updateGeneralMutation.mutate({ maxConcurrentAgentRuns: next })}
       />
 
+      <AgentProfilePictureFolderSetting
+        configured={generalQuery.data?.agentProfilePictureDir ?? null}
+        disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
+        onSave={(next) => updateGeneralMutation.mutate({ agentProfilePictureDir: next })}
+      />
+
       {showBackupRetention && (
       <section>
         <div className="space-y-5">
@@ -402,6 +408,56 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
       </section>
       )}
     </div>
+  );
+}
+
+/** Server-side folder browsed by the agent profile picture picker (fork 31erGER). */
+function AgentProfilePictureFolderSetting({
+  configured,
+  disabled,
+  onSave,
+}: {
+  configured: string | null;
+  disabled: boolean;
+  onSave: (next: string | null) => void;
+}) {
+  const [draft, setDraft] = useState(configured ?? "");
+  useEffect(() => { setDraft(configured ?? ""); }, [configured]);
+  const dirty = draft.trim() !== (configured ?? "");
+  return (
+    <section>
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <h2 className="text-sm font-semibold">Agent profile picture folder</h2>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            Absolute path on the server machine holding the pictures agents may use as profile pictures.
+            The Identity tab of each agent can pick a PNG, JPEG, or WebP from this folder (scanned
+            non-recursively) instead of uploading. Leave empty to disable folder picking; the
+            <code> PAPERCLIP_AGENT_PFP_DIR</code> environment variable is used as a fallback when unset.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            aria-label="Agent profile picture folder"
+            placeholder="/home/you/agent-profile-pictures"
+            value={draft}
+            disabled={disabled}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Enter" && dirty) onSave(draft.trim() || null); }}
+            className="h-9 min-w-64 flex-1 rounded-md border border-input bg-background px-3 font-mono text-sm disabled:cursor-not-allowed disabled:opacity-60"
+          />
+          <Button type="button" disabled={disabled || !dirty} onClick={() => onSave(draft.trim() || null)}>
+            Save folder
+          </Button>
+          {configured ? (
+            <span className="text-xs text-muted-foreground">Currently: <span className="font-mono">{configured}</span></span>
+          ) : (
+            <span className="text-xs text-muted-foreground">Not configured</span>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 

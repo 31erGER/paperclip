@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGENT_AVATAR_SHAPES,
   AGENT_PALETTE_IDS,
   agentAppearanceSchema,
   appearanceForPalette,
@@ -69,6 +70,20 @@ describe("agent appearance", () => {
     expect(portrait).toBe(renderAgentSvg(appearance, 256, 2, "rest", false, "portrait"));
     expect(portrait).not.toBe(renderAgentSvg(appearance, 256, 2));
     expect(renderAgentSvg(appearance, 256, 2)).toBe(renderAgentSvg(appearance, 256, 2, "rest", false, "front"));
+  });
+  it("accepts every avatar shape and defaults to no shape for existing appearances", () => {
+    expect(AGENT_AVATAR_SHAPES).toEqual(["square", "circle", "rounded", "hexagon", "diamond"]);
+    for (const avatarShape of AGENT_AVATAR_SHAPES) {
+      const appearance = { ...appearanceForPalette("deep-tide"), avatarShape };
+      expect(agentAppearanceSchema.safeParse(appearance).success).toBe(true);
+      expect(resolveAgentAppearance(appearance)).toEqual(appearance);
+    }
+    expect(resolveAgentAppearance(appearanceForPalette("deep-tide"))).toEqual(appearanceForPalette("deep-tide"));
+  });
+  it("rejects unknown avatar shapes and falls back for malformed stored values", () => {
+    expect(agentAppearanceSchema.safeParse({ ...appearanceForPalette("deep-tide"), avatarShape: "star" }).success).toBe(false);
+    expect(resolveAgentAppearance({ ...appearanceForPalette("deep-tide"), avatarShape: "star" }, "agent-1"))
+      .toEqual(legacyAgentAppearance("agent-1"));
   });
   it("uses a separate URL for opaque Slack exports without changing ordinary portraits", () => {
     const appearance = appearanceForPalette("cherry-pop");

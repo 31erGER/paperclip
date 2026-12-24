@@ -84,6 +84,7 @@ import { StatusGlyph } from "../components/StatusGlyph";
 import { MembershipAction } from "../components/MembershipAction";
 import { StarToggle } from "../components/StarToggle";
 import { Identity } from "../components/Identity";
+import { AgentProfilePictureCard } from "../components/AgentProfilePictureCard";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { QueryErrorState, queryViewKind, useQueryView } from "../components/QueryView";
 import { AgentActionButtons } from "../components/AgentActionButtons";
@@ -1315,7 +1316,8 @@ export function AgentDetail() {
       )}
 
       {activeView === "instructions" && (
-        <div><PromptsTab
+        <div>{resolvedCompanyId && <AgentProfilePictureCard agent={agent} companyId={resolvedCompanyId} />}
+        <PromptsTab
           agent={agent}
           companyId={resolvedCompanyId ?? undefined}
           showSaveNotice={false}

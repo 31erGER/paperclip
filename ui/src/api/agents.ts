@@ -1,4 +1,16 @@
 import type { AgentPublicIdentity } from "@paperclipai/shared";
+
+export interface AgentProfilePictureFile {
+  name: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface AgentProfilePictureListing {
+  configured: boolean;
+  dirExists: boolean;
+  files: AgentProfilePictureFile[];
+}
 import type { AgentProjectAccess } from "@paperclipai/shared";
 import type {
   Agent,
@@ -122,6 +134,10 @@ export const agentsApi = {
     api.post<EnvironmentProbeResult>(agentPath(id, companyId, "/qualify-runner"), { expectedEnvironmentId }),
   setAvatar: (companyId: string, agentId: string, imageBase64: string | null) =>
     api.put<{ agentId: string; appearance: import("@paperclipai/shared").AgentAppearance; avatarUrl: string }>(`/companies/${companyId}/agents/${agentId}/avatar`, { imageBase64 }),
+  listProfilePictures: (companyId: string) =>
+    api.get<AgentProfilePictureListing>(`/companies/${companyId}/agent-profile-pictures`),
+  profilePictureContentUrl: (companyId: string, name: string) =>
+    `/api/companies/${encodeURIComponent(companyId)}/agent-profile-pictures/${encodeURIComponent(name)}/content`,
   getIdentity: (id: string, companyId?: string) =>
     api.get<AgentPublicIdentity | null>(agentPath(id, companyId, "/identity")),
   activitySummary: (id: string, params: { since: string; cap?: number }, companyId?: string) => {

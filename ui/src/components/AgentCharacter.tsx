@@ -3,6 +3,7 @@ import { resolveAgentAppearance, type CharacterState } from "@paperclipai/shared
 import { parseCssTimeMs } from "@/components/task-chat/motion-tokens";
 import { cn } from "@/lib/utils";
 import { characterSlot, orgChartCharacterSlots } from "@/lib/agent-character-slot";
+import { agentAvatarShape } from "@/lib/agent-avatar-shape";
 import { AgentAvatar, avatarSizeClasses, type AgentAvatarProps } from "./AgentAvatar";
 import type { createCharacter } from "@paperclipai/shared/cliplab/runtime";
 
@@ -71,8 +72,9 @@ export function AgentCharacter({ agent, appearance, size = 256, state = "idle", 
       player.current?.setAnimation(library.animationId(state), duration);
     });
   }, [identity, muted, state, ready, transitionStates]);
-  return <span ref={root} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
-    className={cn("relative inline-block shrink-0", avatarSizeClasses[size], className)}>
+  const shape = agentAvatarShape(identity.avatarShape);
+  return <span ref={root} style={shape.style} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
+    className={cn("relative inline-block shrink-0", avatarSizeClasses[size], shape.className, className)}>
     <AgentAvatar agent={agent} appearance={identity} size={size < 256 ? 256 : size} name={name} pose={state} muted={muted} className={cn("size-full", ready && !identity.customAvatarAssetId && "invisible")} />
     <span ref={host} className="absolute inset-0" />
   </span>;

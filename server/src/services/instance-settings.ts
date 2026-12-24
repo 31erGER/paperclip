@@ -245,6 +245,12 @@ function normalizeGeneralSettings(raw: unknown): InstanceGeneralSettings {
       ...(parsed.data.runQueuePauseMode
         ? { runQueuePauseMode: parsed.data.runQueuePauseMode }
         : {}),
+      // fork 31erGER: agent profile picture folder; empty string = unset.
+      ...(parsed.data.agentProfilePictureDir?.trim()
+        ? { agentProfilePictureDir: parsed.data.agentProfilePictureDir.trim() }
+        : parsed.data.agentProfilePictureDir === null
+          ? { agentProfilePictureDir: null }
+          : {}),
     };
   }
   return {

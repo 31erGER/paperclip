@@ -4,6 +4,7 @@ import { resolveAgentAppearance, type AgentAppearance, type AgentAvatarSize, typ
 import { cn } from "@/lib/utils";
 import { deriveInitials } from "./Identity";
 import { useAvatarInitials } from "./ui/avatar-initials";
+import { agentAvatarShape } from "@/lib/agent-avatar-shape";
 
 const loadedPresetUrls = new Set<string>();
 
@@ -31,8 +32,9 @@ export function AgentAvatar({ agent, appearance, size = 24, name, label, pose = 
   const srcSet = src2x !== src ? `${src} 1x, ${src2x} 2x` : undefined;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const initials = useAvatarInitials(deriveInitials(name ?? agent?.name ?? "Agent"));
+  const shape = agentAvatarShape(identity.avatarShape);
   return (
-    <span data-slot="agent-avatar" className={cn("relative inline-flex shrink-0 items-center justify-center align-middle", avatarSizeClasses[size], className)}
+    <span data-slot="agent-avatar" style={shape.style} className={cn("relative inline-flex shrink-0 items-center justify-center align-middle", avatarSizeClasses[size], shape.className, className)}
       role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       {failedUrl === src ? <span className="text-xs text-muted-foreground">{initials}</span> :
         <img src={src} srcSet={srcSet} alt="" width={size} height={size}

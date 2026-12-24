@@ -34,6 +34,10 @@ export const instanceGeneralSettingsSchema = z.object({
   executionMode: z.enum(["kubernetes", "any"]).optional(),
   // Instance-wide run limit (fork 31erGER). null/absent = unlimited.
   maxConcurrentAgentRuns: z.number().int().min(1).max(MAX_CONCURRENT_AGENT_RUNS_LIMIT).nullable().optional(),
+  // Server-side folder of agent profile pictures (fork 31erGER). Absolute
+  // path on the server machine, scanned non-recursively for PNG/JPEG/WebP.
+  // null/absent = unconfigured; PAPERCLIP_AGENT_PFP_DIR env var is the fallback.
+  agentProfilePictureDir: z.string().trim().max(1024).nullable().optional(),
   // Instance-wide run queue pause controls (fork 31erGER).
   runQueuePaused: z.boolean().optional(),
   runQueuePauseMode: z.enum(["after_tool_call", "after_task"]).optional(),
