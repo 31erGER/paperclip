@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useContext } from "react";
+import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import {
   hidesCostMetrics,
   isLocalDeploymentProfile,
@@ -7,6 +8,10 @@ import {
 } from "@paperclipai/shared";
 import { healthApi } from "@/api/health";
 import { queryKeys } from "@/lib/queryKeys";
+
+// Fallback client so components using useDeploymentProfile can render cleanly
+// in unit tests that omit QueryClientProvider (enabled is always false).
+const fallbackQueryClient = new QueryClient();
 
 /**
  * Deployment profile of this instance (fork 31erGER, local harness), read from
@@ -22,11 +27,15 @@ export function useDeploymentProfile(): {
   showCostMetrics: boolean;
   loaded: boolean;
 } {
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-    enabled: false,
-  });
+  const queryClient = useContext(QueryClientContext);
+  const healthQuery = useQuery(
+    {
+      queryKey: queryKeys.health,
+      queryFn: () => healthApi.get(),
+      enabled: false,
+    },
+    queryClient ?? fallbackQueryClient,
+  );
   const profile = parseDeploymentProfile(healthQuery.data?.deploymentProfile);
   return {
     profile,

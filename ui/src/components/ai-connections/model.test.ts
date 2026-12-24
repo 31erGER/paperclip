@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  aiConnectionDisplayLabel,
   aiConnectionProblem,
   defaultAiConnectionName,
   bindingProblem,
@@ -158,5 +159,26 @@ describe("default AI account names", () => {
     expect(defaultAiConnectionName("Dotta", "openai", "subscription")).toBe("Dotta's ChatGPT subscription account");
     expect(defaultAiConnectionName("You", "openai", "api_key")).toBe("My OpenAI API account");
     expect(defaultAiConnectionName(undefined, "openrouter", "api_key")).toBe("My OpenRouter API account");
+  });
+
+  it("displays host:port instead of API key for local endpoints", () => {
+    const infvr: AiConnectionSummary = {
+      id: "conn-infvr",
+      grantId: "grant-infvr",
+      companyId: "company",
+      provider: "openai",
+      method: "api_key",
+      name: "InfVR",
+      ownership: "shared",
+      status: "connected",
+      routing: {
+        kind: "local",
+        protocol: "chat",
+        auth: "none",
+        baseUrl: "http://127.0.0.1:8788/v1",
+        models: [],
+      },
+    };
+    expect(aiConnectionDisplayLabel(infvr)).toBe("InfVR · 127.0.0.1:8788 · Company shared");
   });
 });

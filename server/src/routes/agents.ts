@@ -3458,7 +3458,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
     res.json(detected);
   });
 
-  async function validateManagedAgentBinding(req: Request, companyId: string, agentId: string, adapterType: string, config: Record<string, unknown>, binding: AiRuntimeConnectionBinding, environmentId: string | null | undefined, probe: "none" | "legacy" | "always", newAgent = false, validateModelCatalog = false) {
+  async function validateManagedAgentBinding(req: Request, companyId: string, agentId: string, adapterType: string, config: Record<string, unknown>, binding: AiRuntimeConnectionBinding, environmentId: string | null | undefined, probe: "none" | "legacy" | "always", newAgent = false, validateModelCatalog = false, allowBoardInstall = false) {
     if (binding.mode === "router") {
       const settings = await import("../services/instance-settings.js");
       if (!(await settings.instanceSettingsService(db).getExperimental()).enableAiConnectionRouters) throw unprocessable("Ask your instance operator to enable AI connection routing.");
@@ -3486,8 +3486,11 @@ function inlineAgentFileMimeType(filename: string): string | null {
       return { connectionId: pool.id, ...(newAgent ? { memberConnectionIds: [...memberConnectionIds] } : {}) };
     }
     const userId = responsibleUserForAiRequest(req);
-    const allowUninstalledShared = newAgent && await canInstallSharedAiConnectionForNewAgent(db, req, companyId, binding);
-    const selection = await aiConnectionService(db).select({ companyId, agentId, userId, adapterType, model: config.model, runnerProvider: config.provider, acpxAgent: config.acpxAgent, binding, allowUninstalledPersonal: newAgent, allowUninstalledShared, allowLegacyValidation: probe !== "none" }).catch((error: unknown) => {
+    // fork 31erGER: allow a board operator editing an existing agent to bind
+    // their own personal connection or a shared connection they can install.
+    const allowUninstalled = newAgent || (allowBoardInstall && req.actor.type === "board");
+    const allowUninstalledShared = allowUninstalled && await canInstallSharedAiConnectionForNewAgent(db, req, companyId, binding);
+    const selection = await aiConnectionService(db).select({ companyId, agentId, userId, adapterType, model: config.model, runnerProvider: config.provider, acpxAgent: config.acpxAgent, binding, allowUninstalledPersonal: allowUninstalled, allowUninstalledShared, allowLegacyValidation: probe !== "none" }).catch((error: unknown) => {
       // Hiring is allowed before the responsible user has connected this
       // provider. Execution still resolves credentials and creates the normal
       // task connection request; compatibility and access denials stay errors.
@@ -3512,7 +3515,9 @@ function inlineAgentFileMimeType(filename: string): string | null {
       if (refusal) throw unprocessable(refusal.message, { code: refusal.code });
     }
     const routing = validateModelCatalog ? aiConnectionMetadataSchema.parse(selection.connection.config.ai).routing : undefined;
-    if (validateModelCatalog && routing?.models.length && !routing.models.some(model =>
+    // Fork 31erGER: local servers (LM Studio, InfVR, llama.cpp, Ollama) load and
+    // unload models dynamically; saved routing.models is an offline fallback, not a static allowlist.
+    if (validateModelCatalog && routing?.kind !== "local" && routing?.models.length && !routing.models.some(model =>
       aiRoutingModel(routing, agentHarnessType(adapterType, config), model.id) === config.model)) {
       throw unprocessable("Choose a default model available on the selected connection");
     }
@@ -3540,7 +3545,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
         agentId: hasSavedAgent ? agentId : undefined, environmentId: testEnvironmentId });
       try {
         if (!target.executionTarget && target.fallbackChecks.length > 0) throw unprocessable("The agent environment is not available for adoption");
-        await withManagedAiProbe(db, { companyId, agentId, responsibleUserId: userId, adapterType, binding, config, allowUninstalledPersonal: newAgent, allowUninstalledShared, allowLegacyValidation: true, pluginWorkerManager: options.pluginWorkerManager }, async managed => {
+        await withManagedAiProbe(db, { companyId, agentId, responsibleUserId: userId, adapterType, binding, config, allowUninstalledPersonal: allowUninstalled, allowUninstalledShared, allowLegacyValidation: true, pluginWorkerManager: options.pluginWorkerManager }, async managed => {
         const managedAiCredentialHome = adapterType === "paperclip_runner" && (asRecord(managed.config)?.provider === "codex"
           || (asRecord(managed.config)?.provider === "acpx" && asRecord(managed.config)?.acpxAgent === "antigravity")) && managed.home
           ? path.join(managed.home, "provider") : undefined;
@@ -3850,7 +3855,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
           }
         }
         effectiveAdapterConfig = await permittedWorkingFolderConfig(effectiveAdapterConfig, { companyId, agentId: savedAgentId });
-        const result = aiBinding ? await withManagedAiProbe(db, { companyId, agentId: req.body.agentId ?? "", responsibleUserId: responsibleUserForAiRequest(req), adapterType: type, binding: aiBinding, config: effectiveAdapterConfig, allowUninstalledPersonal: !savedAgentId || testingSetup, allowUninstalledShared: (!savedAgentId || testingSetup) && await canInstallSharedAiConnectionForNewAgent(db, req, companyId, aiBinding), pluginWorkerManager: options.pluginWorkerManager }, async managed => {
+        // fork 31erGER: a board operator testing an existing agent may probe
+        // their own personal connection or a shared connection they can install.
+        const allowUninstalledForTest = !savedAgentId || testingSetup || req.actor.type === "board";
+        const result = aiBinding ? await withManagedAiProbe(db, { companyId, agentId: req.body.agentId ?? "", responsibleUserId: responsibleUserForAiRequest(req), adapterType: type, binding: aiBinding, config: effectiveAdapterConfig, allowUninstalledPersonal: allowUninstalledForTest, allowUninstalledShared: allowUninstalledForTest && await canInstallSharedAiConnectionForNewAgent(db, req, companyId, aiBinding), pluginWorkerManager: options.pluginWorkerManager }, async managed => {
           const managedAiCredentialHome = type === "paperclip_runner" && (asRecord(managed.config)?.provider === "codex"
             || (asRecord(managed.config)?.provider === "acpx" && asRecord(managed.config)?.acpxAgent === "antigravity")) && managed.home
             ? path.join(managed.home, "provider") : undefined;
@@ -6385,6 +6393,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
         aiConnection: { provider: "github", method: "api_key", mode: "responsible_user" } };
     }
     const nextAiBinding = aiRuntimeConnectionBindingSchema.safeParse(requestedRuntimeConfig ? requestedRuntimeConfig.aiConnection : existing.runtimeConfig.aiConnection).data;
+    let validatedPatchConnection: { connectionId: string; memberConnectionIds?: string[] } | undefined;
     if (nextAiBinding) {
       await assertCanConfigureAgentSetup(req, existing);
       const changed = !isDeepStrictEqual(nextAiBinding, existing.runtimeConfig.aiConnection);
@@ -6408,9 +6417,12 @@ function inlineAgentFileMimeType(filename: string): string | null {
         && (touchesAdapterConfiguration || Object.prototype.hasOwnProperty.call(patchData, "defaultEnvironmentId"));
       if (runtimeSettings || changed || runtimeSelectionChanged || copilotConfigurationChanged) {
         const configuringSetup = isAgentSetupDraft(existing);
-        await validateManagedAgentBinding(req, existing.companyId, existing.id, requestedAdapterType, aiConfig, nextAiBinding,
+        // fork 31erGER: allow a board operator editing an existing agent to
+        // bind and auto-install their own personal or manageable shared connection.
+        validatedPatchConnection = await validateManagedAgentBinding(req, existing.companyId, existing.id, requestedAdapterType, aiConfig, nextAiBinding,
           (patchData.defaultEnvironmentId !== undefined ? patchData.defaultEnvironmentId : existing.defaultEnvironmentId) as string | null,
-          !configuringSetup && (!runtimeSettings || changed) ? "legacy" : "none", configuringSetup, Boolean(runtimeSettings));
+          !configuringSetup && (!runtimeSettings || changed) ? "legacy" : "none", configuringSetup, Boolean(runtimeSettings),
+          !configuringSetup && req.actor.type === "board");
       }
     }
     if (requestedRuntimeConfig) patchData.runtimeConfig = requestedRuntimeConfig;
@@ -6473,6 +6485,41 @@ function inlineAgentFileMimeType(filename: string): string | null {
     if (!agent) {
       res.status(404).json({ error: "Agent not found" });
       return;
+    }
+
+    // fork 31erGER: when a board operator saves an existing agent with a
+    // connection they own or manage, install it on that agent unless the
+    // connection is already installed company-wide.
+    if (
+      validatedPatchConnection &&
+      nextAiBinding &&
+      nextAiBinding.mode !== "router" &&
+      req.actor.type === "board"
+    ) {
+      const [companyWideInstall] = await db
+        .select({ id: toolConnectionInstalls.id })
+        .from(toolConnectionInstalls)
+        .where(
+          and(
+            eq(toolConnectionInstalls.companyId, agent.companyId),
+            eq(toolConnectionInstalls.connectionId, validatedPatchConnection.connectionId),
+            eq(toolConnectionInstalls.targetType, "company"),
+            eq(toolConnectionInstalls.targetId, agent.companyId),
+          ),
+        )
+        .limit(1);
+      if (!companyWideInstall) {
+        await db
+          .insert(toolConnectionInstalls)
+          .values({
+            companyId: agent.companyId,
+            connectionId: validatedPatchConnection.connectionId,
+            targetType: "agent",
+            targetId: agent.id,
+            createdByUserId: responsibleUserForAiRequest(req),
+          })
+          .onConflictDoNothing();
+      }
     }
 
     await logActivity(db, {

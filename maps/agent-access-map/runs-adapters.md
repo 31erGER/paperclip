@@ -568,10 +568,19 @@ Gaps: The browser process is a fixture; no real provider consent, CLI credential
 
 API: `present` — `POST /api/companies/{companyId}/ai-connections/local-models`; JSON REST. Fork 31erGER.
 Agent access: `operator-only` — board only (`assertBoard`); agents receive 403.
-Policy: board actor with company access. Read-only: asks a loopback OpenAI-compatible server (LM Studio, llama.cpp) for `GET /models` and, best effort, LM Studio's `/api/v0/models`; returns model IDs only. Non-loopback URLs and redirects are refused.
+Policy: board actor with company access. Read-only: asks a loopback OpenAI-compatible server (LM Studio, InfVR, llama.cpp, Ollama) for `GET /models` (with smart `/v1/models` suggestion probe when `/models` returns 404/non-JSON) and, best effort, LM Studio's `/api/v0/models`; returns model IDs only. Non-loopback URLs and redirects are refused.
 Evidence: `verified` — [route](../../server/src/routes/ai-connections.ts), [service](../../server/src/services/local-model-discovery.ts) and [service tests](../../server/src/services/local-model-discovery.test.ts).
-Verification: `passed` — service tests with a fake fetch; live call against a fake LM Studio on the local assembled server (models listed, embeddings dropped, unreachable / 404 / non-loopback errors).
-Gaps: No live check against a real LM Studio or llama.cpp build.
+Verification: `passed` — service tests with a fake fetch; live call against a fake LM Studio on the local assembled server (models listed, embeddings dropped, unreachable / 404 / non-loopback errors, `/v1` probe).
+Gaps: No live check against a real LM Studio, InfVR, or llama.cpp build.
+
+### `get-companies-ai-connections-local-models`
+
+API: `present` — `GET /api/companies/{companyId}/ai-connections/{connectionId}/local-models`; JSON REST. Fork 31erGER.
+Agent access: `operator-only` — board only (`assertBoard`); agents receive 403.
+Policy: board actor with company access (`connections:read`) and readable connection/grant scope (`readableAccount`). Read-only: loads the saved active `routing.kind === "local"` connection, resolves any stored bearer/header credential server-side without returning it, and queries the loopback endpoint for its live model list (`Cache-Control: no-store`). Non-local connections return 400; missing or inaccessible connections/grants return 404; non-loopback URLs and redirects are refused.
+Evidence: `verified` — [route](../../server/src/routes/ai-connections.ts), [service](../../server/src/services/ai-connections.ts), and [route tests](../../server/src/routes/local-connection-models-route.test.ts).
+Verification: `passed` — route tests with Express app fixtures covering board allow, agent 403 denial, company access denial, invalid UUID 400, non-local 400, missing connection 404, and server-side credential resolution.
+Gaps: No live check against a real LM Studio, InfVR, or llama.cpp instance.
 
 ### `delete-companies-ai-connections-local-attempts`
 

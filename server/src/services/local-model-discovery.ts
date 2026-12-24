@@ -1,5 +1,6 @@
 import {
   aiProviderRoutingSchema,
+  inferLocalInferencePresetFromUrl,
   type DiscoveredLocalModel,
   type LocalModelDiscoveryRequest,
   type LocalModelDiscoveryResult,
@@ -9,8 +10,11 @@ import { unprocessable } from "../errors.js";
 /**
  * List the models of a local OpenAI-compatible server (fork 31erGER).
  *
- * - `GET <baseUrl>/models` is the OpenAI format; LM Studio and llama.cpp's
- *   llama-server both answer it.
+ * - `GET <baseUrl>/models` is the OpenAI format; LM Studio, InfVR, llama.cpp
+ *   and Ollama all answer it.
+ * - If `<baseUrl>/models` answers 404 or non-JSON and `<baseUrl>` does not end
+ *   in `/v1`, we also try `<baseUrl>/v1/models` and return `suggestedBaseUrl`
+ *   so the UI can fix a missing `/v1` suffix in one click.
  * - LM Studio also answers `GET <origin>/api/v0/models` with the model type
  *   and load state. When available, embedding models are left out and loaded
  *   models are listed first.
@@ -31,7 +35,7 @@ function normalizeBaseUrl(raw: string): string {
   try {
     hostname = new URL(raw.trim()).hostname;
   } catch {
-    throw unprocessable("Enter a local server URL such as http://localhost:1234/v1.");
+    throw unprocessable("Enter a local server URL such as http://localhost:1234/v1 or http://127.0.0.1:8788/v1.");
   }
   if (!LOOPBACK_HOSTS.has(hostname)) {
     throw unprocessable("A local model server must use localhost or 127.0.0.1: it runs on the same machine as Paperclip.");
@@ -40,7 +44,7 @@ function normalizeBaseUrl(raw: string): string {
     kind: "local", protocol: "chat", auth: "none", baseUrl: raw.trim(), models: [],
   });
   if (!routing.success) {
-    throw unprocessable(routing.error.issues[0]?.message ?? "Enter a local server URL such as http://localhost:1234/v1.");
+    throw unprocessable(routing.error.issues[0]?.message ?? "Enter a local server URL such as http://localhost:1234/v1 or http://127.0.0.1:8788/v1.");
   }
   return raw.trim().replace(/\/+$/, "");
 }
@@ -87,6 +91,14 @@ function readLmStudioDetails(body: unknown): Map<string, { type?: string; loaded
   return details;
 }
 
+function unreachableServerMessage(baseUrl: string): string {
+  const preset = inferLocalInferencePresetFromUrl(baseUrl);
+  if (preset.id !== "custom") {
+    return `Could not reach a model server at ${baseUrl} (${preset.name}). ${preset.startHint}`;
+  }
+  return `Could not reach a model server at ${baseUrl}. Start it first (for example LM Studio on :1234, InfVR on :8788, or llama-server on :8080).`;
+}
+
 export async function discoverLocalModels(
   input: LocalModelDiscoveryRequest,
   fetchImpl: FetchLike = fetch,
@@ -95,6 +107,7 @@ export async function discoverLocalModels(
   const apiKey = input.apiKey?.trim() || undefined;
 
   let ids: string[];
+  let suggestedBaseUrl: string | undefined;
   try {
     ids = readModelIds(await getJson(fetchImpl, `${baseUrl}/models`, apiKey));
   } catch (error) {
@@ -102,15 +115,28 @@ export async function discoverLocalModels(
     if (status === 401 || status === 403) {
       throw unprocessable(`The model server at ${baseUrl} requires authentication. Enter its API key.`);
     }
-    if (status) throw unprocessable(`The model server at ${baseUrl} answered HTTP ${status} for /models. Check the URL (it usually ends in /v1).`);
-    if (error instanceof SyntaxError) throw unprocessable(`The model server at ${baseUrl} did not return a model list. Check the URL (it usually ends in /v1).`);
-    throw unprocessable(`Could not reach a model server at ${baseUrl}. Start it first, for example "lms server start" for LM Studio or "llama-server … --port 8080" for llama.cpp.`);
+    const missingV1Candidate = (status === 404 || error instanceof SyntaxError) && !/\/v1$/i.test(baseUrl)
+      ? `${baseUrl}/v1`
+      : null;
+    if (missingV1Candidate) {
+      try {
+        ids = readModelIds(await getJson(fetchImpl, `${missingV1Candidate}/models`, apiKey));
+        suggestedBaseUrl = missingV1Candidate;
+      } catch {
+        if (status) throw unprocessable(`The model server at ${baseUrl} answered HTTP ${status} for /models. Check the URL (it usually ends in /v1).`);
+        throw unprocessable(`The model server at ${baseUrl} did not return a model list. Check the URL (it usually ends in /v1).`);
+      }
+    } else {
+      if (status) throw unprocessable(`The model server at ${baseUrl} answered HTTP ${status} for /models. Check the URL (it usually ends in /v1).`);
+      if (error instanceof SyntaxError) throw unprocessable(`The model server at ${baseUrl} did not return a model list. Check the URL (it usually ends in /v1).`);
+      throw unprocessable(unreachableServerMessage(baseUrl));
+    }
   }
 
   // Best effort: LM Studio's own API adds type and load state.
   let details: Map<string, { type?: string; loaded?: boolean }> | null = null;
   try {
-    details = readLmStudioDetails(await getJson(fetchImpl, `${new URL(baseUrl).origin}/api/v0/models`, apiKey));
+    details = readLmStudioDetails(await getJson(fetchImpl, `${new URL(suggestedBaseUrl ?? baseUrl).origin}/api/v0/models`, apiKey));
   } catch {
     details = null;
   }
@@ -118,5 +144,10 @@ export async function discoverLocalModels(
   let models: DiscoveredLocalModel[] = ids.map((id) => ({ id, ...(details?.get(id) ?? {}) }));
   if (details) models = models.filter((model) => model.type !== "embeddings");
   models.sort((left, right) => Number(Boolean(right.loaded)) - Number(Boolean(left.loaded)) || left.id.localeCompare(right.id));
-  return { baseUrl, source: details ? "lmstudio" : "openai", models };
+  return {
+    baseUrl,
+    ...(suggestedBaseUrl ? { suggestedBaseUrl } : {}),
+    source: details ? "lmstudio" : "openai",
+    models,
+  };
 }

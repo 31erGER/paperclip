@@ -15,6 +15,8 @@ import { issueStatusText } from "@/lib/status-colors";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { Link } from "@/lib/router";
 import {
+  agentHarnessType,
+  aiRuntimeConnectionBindingSchema,
   deriveOriginatingActor,
   readProviderRateLimits,
   summarizeProviderRateLimits,
@@ -22,6 +24,7 @@ import {
   type ExecutionWorkspace,
   type Issue,
 } from "@paperclipai/shared";
+import { useConnectionModels } from "@/components/ai-connections/useConnectionModels"; // fork 31erGER
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { accessApi } from "../../api/access";
 import { agentsApi } from "../../api/agents";
@@ -828,6 +831,16 @@ export function IssueProperties({
   );
   const assigneeOverrideChrome = assigneeAdapterType === "claude_local"
     && assigneeOverrideAdapterConfig.chrome === true;
+  const assigneeAiBindingRaw = aiRuntimeConnectionBindingSchema.safeParse(assignee?.runtimeConfig?.aiConnection).data;
+  const assigneeAiBinding = assigneeAiBindingRaw && assigneeAiBindingRaw.mode !== "router" ? assigneeAiBindingRaw : undefined;
+  const assigneeHarness = assignee ? agentHarnessType(assignee.adapterType, assignee.adapterConfig) : "";
+  // Fork 31erGER: query live models for local/routed connections in per-task model overrides.
+  const assigneeConnectionModels = useConnectionModels(
+    companyId && showAssigneeAdapterOptions && supportsAssigneeOverrides && assigneeAiBinding ? companyId : null,
+    assigneeAiBinding,
+    assigneeHarness,
+    assignee?.id,
+  );
   const catalogProvider = assigneeAdapterType === "paperclip_runner" ? String(normalizeLegacyRunnerProvider(assigneePrimaryAdapterConfig).provider ?? "codex") : undefined;
   const catalogAcpxAgent = catalogProvider === "acpx" ? String(assigneePrimaryAdapterConfig.acpxAgent ?? "claude") : undefined;
   const catalogEnvironmentId = nativeCatalog ? assignee?.defaultEnvironmentId ?? null : null;
@@ -844,13 +857,15 @@ export function IssueProperties({
       ...(nativeCatalog ? { environmentId: catalogEnvironmentId, ...nativeCatalog } : {}),
     }),
     ...(nativeCatalog ? ACCOUNT_BOUND_MODEL_DISCOVERY_QUERY_OPTIONS : {}),
-    enabled: Boolean(companyId) && showAssigneeAdapterOptions && supportsAssigneeOverrides && (!nativeCatalog || requestNativeModels),
+    enabled: Boolean(companyId) && showAssigneeAdapterOptions && supportsAssigneeOverrides && !assigneeConnectionModels && (!nativeCatalog || requestNativeModels),
   });
   useEffect(() => {
-    if (requestNativeModels) void refreshAssigneeModels();
-  }, [requestNativeModels, nativeCatalogScope, catalogEnvironmentId, companyId, refreshAssigneeModels]);
+    if (requestNativeModels && !assigneeConnectionModels) void refreshAssigneeModels();
+  }, [requestNativeModels, assigneeConnectionModels, nativeCatalogScope, catalogEnvironmentId, companyId, refreshAssigneeModels]);
   const modelOverrideOptions = useMemo<InlineEntityOption[]>(() => {
-    const models = sortAdapterModels(assigneeAdapterModels ?? []);
+    const models = assigneeConnectionModels
+      ? assigneeConnectionModels.models
+      : sortAdapterModels(assigneeAdapterModels ?? []);
     const options = models.map((model) => ({
       id: model.id,
       label: model.label,
@@ -864,7 +879,7 @@ export function IssueProperties({
       });
     }
     return options;
-  }, [assigneeAdapterModels, assigneeOverrideModel]);
+  }, [assigneeAdapterModels, assigneeConnectionModels, assigneeOverrideModel]);
   const updateAssigneeAdapterOverrides = (next: Issue["assigneeAdapterOverrides"]) => {
     onUpdate({ assigneeAdapterOverrides: next });
   };

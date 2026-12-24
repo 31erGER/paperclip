@@ -17,7 +17,9 @@ import { adaptersApi } from "@/api/adapters";
 import { agentsApi } from "@/api/agents";
 import { environmentsApi } from "@/api/environments";
 import { instanceSettingsApi } from "@/api/instanceSettings";
+import { describeError } from "@/api/errors"; // fork 31erGER
 import { useCompany } from "@/context/CompanyContext";
+import { useDeploymentProfile } from "@/hooks/useDeploymentProfile"; // fork 31erGER
 import { useAgentAppearanceDraft } from "@/hooks/useAgentAppearanceDraft";
 import { useCloudHarnessPolicy } from "@/hooks/useCloudHarnessPolicy";
 import { useCloudInstance } from "@/hooks/useCloudInstance";
@@ -38,7 +40,9 @@ import { CONNECT_SOURCE_NAMES } from "../AdapterLoginChrome";
 import { AdapterMark } from "../AdapterMark";
 import { AgentCharacter } from "../AgentCharacter";
 import { defaultCreateValues } from "../agent-config-defaults";
+import { ModelDropdown } from "../AgentConfigForm"; // fork 31erGER
 import { AiConnectionField } from "../ai-connections/AiConnectionField";
+import { useConnectionModels } from "../ai-connections/useConnectionModels"; // fork 31erGER
 import {
   hireManagedAiHarnessAgent,
   ManagedAiHarnessTiles,
@@ -134,8 +138,11 @@ export function AgentBasicsDialog({
   const [hiring, setHiring] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [advancedBinding, setAdvancedBinding] = useState<AiConnectionBinding | undefined>();
+  const [advancedModel, setAdvancedModel] = useState("");
+  const [advancedModelOpen, setAdvancedModelOpen] = useState(false);
   const [retryingLoginComputer, setRetryingLoginComputer] = useState(false);
 
+  const { isLocal: isLocalProfile } = useDeploymentProfile(); // fork 31erGER
   const cloud = Boolean(useCloudInstance());
   const harnessPolicy = useCloudHarnessPolicy();
   const experimental = useQuery({
@@ -226,6 +233,20 @@ export function AgentBasicsDialog({
     ? adapterType
     : null;
   const connectStepActive = open && step === "connect" && Boolean(companyId) && Boolean(connectionAdapter);
+  // Fork 31erGER: query live models for local/routed connections selected in Add Agent.
+  const advancedConnectionModels = useConnectionModels(
+    connectStepActive && advancedBinding ? companyId : null,
+    advancedBinding,
+    connectionAdapter ?? "",
+  );
+  useEffect(() => {
+    if (!advancedConnectionModels?.isLocal || advancedModel.trim()) return;
+    if (advancedConnectionModels.loadedModelIds.length === 1) {
+      setAdvancedModel(advancedConnectionModels.loadedModelIds[0]!);
+    } else if (advancedConnectionModels.models.length === 1) {
+      setAdvancedModel(advancedConnectionModels.models[0]!.id);
+    }
+  }, [advancedConnectionModels?.isLocal, advancedConnectionModels?.loadedModelIds, advancedConnectionModels?.models, advancedModel]);
 
   // Step 3 (Connect) queries — only active when connecting a core provider.
   const envs = useQuery(
@@ -451,6 +472,7 @@ export function AgentBasicsDialog({
   async function switchConnectProvider(target: ProviderAuthAdapterType) {
     setAdapterType(target);
     setAdvancedBinding(undefined);
+    setAdvancedModel("");
     setSaveError(null);
     try {
       await persistAdapterSelection(target);
@@ -559,6 +581,7 @@ export function AgentBasicsDialog({
 
       if (isCoreProviderAdapter(adapterType)) {
         setAdvancedBinding(undefined);
+        setAdvancedModel("");
         setStep("connect");
         return;
       }
@@ -590,7 +613,7 @@ export function AgentBasicsDialog({
     }
   }
 
-  async function hireAndComplete(connection: ProviderConnection) {
+  async function hireAndComplete(connection: ProviderConnection, overrideModel?: string) {
     if (!companyId || !connectionAdapter || hiringRef.current) return;
     hiringRef.current = true;
     setHiring(true);
@@ -670,7 +693,7 @@ export function AgentBasicsDialog({
           adapterType: connectionAdapter,
           runner: "auto",
           resolvedRunner: defaultRunner,
-          model: connectionAdapter === "codex_local" ? DEFAULT_CODEX_LOCAL_MODEL : "",
+          model: overrideModel?.trim() || (connectionAdapter === "codex_local" ? DEFAULT_CODEX_LOCAL_MODEL : ""),
           dangerouslySkipPermissions: connectionAdapter === "claude_local",
           dangerouslyBypassSandbox: false,
           envBindings: connection.env,
@@ -795,28 +818,67 @@ export function AgentBasicsDialog({
               externalProgressLabel={hiring ? "Creating agent…" : null}
               externalError={saveError}
               advancedSlot={
-                <details className="mt-2 space-y-3">
+                <details className="mt-2 space-y-3" open={isLocalProfile}>
                   <summary className="cursor-pointer text-sm text-muted-foreground">
-                    Advanced
+                    {isLocalProfile ? "Local / Advanced" : "Advanced"}
                   </summary>
                   <div className="space-y-3 pt-2">
                     <AiConnectionField
                       companyId={companyId}
                       agentName={name.trim()}
                       adapterType={connectionAdapter}
+                      model={advancedModel}
                       environmentId={environmentId ?? undefined}
                       value={advancedBinding}
                       preferAdvanced
                       onChange={(next) => {
-                        if (next.mode !== "router") setAdvancedBinding(next);
+                        if (next.mode !== "router") {
+                          setAdvancedBinding(next);
+                          setAdvancedModel("");
+                        }
                         setSaveError(null);
                       }}
                     />
+                    {advancedBinding && advancedConnectionModels && (
+                      <>
+                        <ModelDropdown
+                          models={advancedConnectionModels.models}
+                          loadingModels={advancedConnectionModels.isLoading}
+                          onRefreshModels={advancedConnectionModels.refreshModels}
+                          refreshingModels={advancedConnectionModels.refreshing}
+                          value={advancedModel}
+                          onChange={(value) => setAdvancedModel(advancedConnectionModels.resolveModel(value))}
+                          open={advancedModelOpen}
+                          onOpenChange={setAdvancedModelOpen}
+                          allowDefault={false}
+                          required={advancedConnectionModels.isLocal}
+                          groupByProvider={false}
+                          preserveOrder
+                          creatable
+                        />
+                        {advancedConnectionModels.error && (
+                          <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                            <span>{describeError(advancedConnectionModels.error).body}</span>
+                            {advancedConnectionModels.refreshModels && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={advancedConnectionModels.refreshing}
+                                onClick={() => void advancedConnectionModels.refreshModels?.()}
+                              >
+                                {advancedConnectionModels.refreshing ? "Retrying…" : "Retry"}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
                     {advancedBinding && (
                       <Button
                         type="button"
-                        disabled={hiring}
-                        onClick={() => void hireAndComplete({ env: {}, aiConnection: advancedBinding })}
+                        disabled={hiring || (Boolean(advancedConnectionModels?.isLocal) && !advancedModel.trim())}
+                        onClick={() => void hireAndComplete({ env: {}, aiConnection: advancedBinding }, advancedModel || undefined)}
                       >
                         Use connection
                       </Button>
@@ -826,6 +888,7 @@ export function AgentBasicsDialog({
               }
               onBack={() => {
                 setAdvancedBinding(undefined);
+                setAdvancedModel("");
                 setSaveError(null);
                 setStep("adapter");
               }}

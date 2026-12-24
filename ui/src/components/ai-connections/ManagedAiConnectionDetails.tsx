@@ -90,6 +90,14 @@ export function ManagedAiConnectionDetails({
   const account = candidates.find(account => ownPersonal(account) && account.isDefault)
     ?? candidates.find(ownPersonal) ?? candidates[0];
   const grant = grants.data?.grants.find((g) => g.id === account?.grantId);
+  // Fork 31erGER: query live models for saved local endpoints in connection details.
+  const localLiveModels = useQuery({
+    queryKey: ["local-connection-models", connection.companyId, account?.id ?? null, account?.grantId ?? null, account?.routing?.baseUrl ?? null],
+    queryFn: () => aiConnectionsApi.discoverLocalConnectionModels(connection.companyId, account!.id, account!.grantId),
+    enabled: Boolean(account && account.routing?.kind === "local" && account.status === "connected"),
+    retry: false,
+    staleTime: 15_000,
+  });
   const loadError = [sessionView, accountsView, grantsView].find((view) => view.kind === "error")?.error;
   const error = stop.error ?? updatePaidCredits.error;
   const loadFailure = loadError ? (
@@ -128,7 +136,24 @@ export function ManagedAiConnectionDetails({
       {defaults.error && defaults.failedProvider && <AiDefaultError provider={AI_PROVIDERS[defaults.failedProvider].name}
         pending={defaults.pending(defaults.failedProvider)} onRetry={defaults.retry} />}
       <AiConnectionAccountDetails account={account} grant={grant} />
-      {account.routing && <details className="rounded-lg border border-border p-4"><summary className="cursor-pointer text-sm font-medium">Provider settings</summary><dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><dt className="text-muted-foreground">Destination</dt><dd className="break-all">{account.routing.baseUrl ?? (account.routing.kind === "bedrock" ? account.routing.region : account.routing.kind === "boundless" ? (account.routing.region === "eu" ? "Boundless (EU)" : "Boundless (US)") : "OpenRouter")}</dd><dt className="text-muted-foreground">API format</dt><dd>{account.routing.kind === "openrouter" || account.routing.kind === "boundless" ? "Selected by harness" : account.routing.protocol}</dd><dt className="text-muted-foreground">Authentication</dt><dd>{account.routing.auth}</dd><dt className="text-muted-foreground">Models</dt><dd>{account.routing.models.map(m => m.label ?? m.id).join(", ") || "Enter a model ID on the agent"}</dd></dl></details>}
+      {account.routing && <details className="rounded-lg border border-border p-4"><summary className="cursor-pointer text-sm font-medium">Provider settings</summary><dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><dt className="text-muted-foreground">Destination</dt><dd className="break-all font-mono text-xs">{account.routing.baseUrl ?? (account.routing.kind === "bedrock" ? account.routing.region : account.routing.kind === "boundless" ? (account.routing.region === "eu" ? "Boundless (EU)" : "Boundless (US)") : "OpenRouter")}</dd><dt className="text-muted-foreground">API format</dt><dd>{account.routing.kind === "openrouter" || account.routing.kind === "boundless" ? "Selected by harness" : account.routing.protocol}</dd><dt className="text-muted-foreground">Authentication</dt><dd>{account.routing.auth}</dd><dt className="text-muted-foreground">{account.routing.kind === "local" ? "Live models" : "Models"}</dt><dd>{account.routing.kind === "local" ? (
+        <div className="space-y-1.5">
+          {localLiveModels.isFetching && !localLiveModels.data ? (
+            <span className="text-muted-foreground">Querying server…</span>
+          ) : localLiveModels.isError ? (
+            <span className="text-destructive">{describeError(localLiveModels.error).body}</span>
+          ) : localLiveModels.data?.models.length ? (
+            <span className="font-mono text-xs">{localLiveModels.data.models.map((m) => m.loaded ? `${m.id} (loaded)` : m.id).join(", ")}</span>
+          ) : (
+            <span className="text-muted-foreground">{account.routing.models.map(m => m.label ?? m.id).join(", ") || "Queried live when configuring an agent"}</span>
+          )}
+          <div>
+            <Button type="button" variant="ghost" size="sm" disabled={localLiveModels.isFetching} onClick={() => void localLiveModels.refetch()}>
+              {localLiveModels.isFetching ? "Refreshing…" : "Refresh models"}
+            </Button>
+          </div>
+        </div>
+      ) : (account.routing.models.map(m => m.label ?? m.id).join(", ") || "Enter a model ID on the agent")}</dd></dl></details>}
       <AiConnectionAccountControls
         account={account}
         grant={grant}

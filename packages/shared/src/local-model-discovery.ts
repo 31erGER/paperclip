@@ -25,6 +25,8 @@ export interface DiscoveredLocalModel {
 
 export interface LocalModelDiscoveryResult {
   baseUrl: string;
+  /** Suggested URL when the server answered on `<baseUrl>/v1/models` instead of `<baseUrl>/models`. */
+  suggestedBaseUrl?: string;
   /** "lmstudio" when LM Studio's model details were available, else "openai". */
   source: "lmstudio" | "openai";
   models: DiscoveredLocalModel[];

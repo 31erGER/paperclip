@@ -41,6 +41,7 @@ export function AgentBulkSettingsSheet({ companyId, agents, totalSelected, onClo
     queryKey: ["bulk-agent-models", companyId, targets.map(a => [a.id, a.defaultEnvironmentId ?? null, nativeTaskModelCatalogOptions(a) ?? null]), changeConnection ? binding : null],
     queryFn: async () => {
       const modelRequests = new Map<string, Promise<AdapterModel[]>>();
+      const localDiscoveryRequests = new Map<string, Promise<Array<{ id: string; loaded?: boolean }>>>();
       const results = await mapBulkAgents(targets, async agent => {
         const accounts = await aiConnectionsApi.list(companyId, agent.id);
         const current = agentConnection(agent);
@@ -49,9 +50,36 @@ export function AgentBulkSettingsSheet({ companyId, agents, totalSelected, onClo
         const routing = connection?.routing;
         const openRouter = routing?.kind === "openrouter" || (!routing && effective?.provider === "openrouter");
         const boundless = routing?.kind === "boundless";
+        const isLocalConnection = Boolean(connection && routing?.kind === "local");
         const nativeCatalog = nativeTaskModelCatalogOptions(agent);
         let models: AdapterModel[];
-        if (routing?.models.length) {
+        if (isLocalConnection && connection && routing) {
+          // Fork 31erGER: query live local endpoint models (falling back to saved routing.models if unreachable).
+          const localKey = `${connection.id}:${connection.grantId}`;
+          let discovery = localDiscoveryRequests.get(localKey);
+          if (!discovery) {
+            discovery = aiConnectionsApi
+              .discoverLocalConnectionModels(companyId, connection.id, connection.grantId)
+              .then((res) => res.models)
+              .catch(() => []);
+            localDiscoveryRequests.set(localKey, discovery);
+          }
+          const liveModels = await discovery;
+          const seen = new Set<string>();
+          models = [];
+          for (const live of liveModels) {
+            const routedId = aiRoutingModel(routing, harness, live.id);
+            if (seen.has(routedId)) continue;
+            seen.add(routedId);
+            models.push({ id: routedId, label: live.loaded ? `${live.id} (loaded)` : live.id });
+          }
+          for (const saved of routing.models) {
+            const routedId = aiRoutingModel(routing, harness, saved.id);
+            if (seen.has(routedId)) continue;
+            seen.add(routedId);
+            models.push({ id: routedId, label: saved.label ?? saved.id });
+          }
+        } else if (routing?.models.length) {
           models = routing.models.map(m => ({ id: aiRoutingModel(routing, harness, m.id), label: m.label ?? m.id }));
         } else if (nativeCatalog?.acpxAgent === "antigravity" && (connection?.method ?? effective?.method) === "api_key") {
           // Native discovery uses a saved subscription. API-key users retain
@@ -71,7 +99,7 @@ export function AgentBulkSettingsSheet({ companyId, agents, totalSelected, onClo
           if (openRouter && !["opencode_local", "pi_local"].includes(harness)) models = models.map(m => ({ ...m, id: m.id.replace(/^openrouter\//, "") }));
           if (boundless && routing) models = models.map(m => ({ ...m, id: aiRoutingModel(routing, harness, m.id) }));
         }
-        const restricted = Boolean(routing?.models.length || openRouter || harness === "copilot_runtime");
+        const restricted = Boolean((!isLocalConnection && routing?.models.length) || openRouter || harness === "copilot_runtime");
         return { agent, accounts, binding: effective, models, restricted } satisfies Catalog;
       });
       return results.map((result, index) => result.status === "fulfilled" ? result.value : { agent: targets[index], error: result.reason instanceof Error ? result.reason.message : "Couldn’t load connections or models" });

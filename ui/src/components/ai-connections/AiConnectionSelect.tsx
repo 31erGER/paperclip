@@ -1,10 +1,11 @@
 import { useId } from "react";
-import { Plus, UserRound } from "lucide-react";
+import { Monitor, Plus, UserRound } from "lucide-react";
 import {
   aiConnectionCatalogSlug,
   type AiConnectionBinding,
   type AiProviderPluginSummary,
 } from "@paperclipai/shared";
+import { useDeploymentProfile } from "@/hooks/useDeploymentProfile"; // fork 31erGER
 import {
   Select,
   SelectContent,
@@ -59,6 +60,7 @@ export function AiConnectionSelect({
   error,
   onRetry,
   onConnect,
+  onConnectLocal,
   onReconnect,
   onChange,
   adapterType,
@@ -68,9 +70,11 @@ export function AiConnectionSelect({
   adapterType: string;
   model?: string;
   pluginProviders?: AiProviderPluginSummary[];
+  onConnectLocal?: () => void;
   onUseHarnessAuth?: () => void;
 }) {
   const selectId = useId();
+  const { isLocal: isLocalProfile } = useDeploymentProfile(); // fork 31erGER
   const pluginProviderFor = (connection: AiConnectionSummary) =>
     connection.routing?.kind === "plugin" && connection.routing.pluginKey
       ? pluginProviders?.find((p) => p.pluginKey === connection.routing?.pluginKey)
@@ -96,7 +100,9 @@ export function AiConnectionSelect({
     .sort(
       (a, b) =>
         Number(b.id === selected?.id) - Number(a.id === selected?.id) ||
-        Number(Boolean(a.routing)) - Number(Boolean(b.routing)) ||
+        (isLocalProfile
+          ? Number(b.routing?.kind === "local") - Number(a.routing?.kind === "local")
+          : Number(Boolean(a.routing)) - Number(Boolean(b.routing))) ||
         a.name.localeCompare(b.name),
     );
   const unavailable = Boolean(
@@ -118,6 +124,7 @@ export function AiConnectionSelect({
   const incompatible =
     selected && !compatible.some((c) => c.id === selected.id);
   const change = (id: string) => {
+    if (id === "connect_local") return onConnectLocal?.();
     if (id === "connect") return onConnect();
     if (id === "harness_auth") return onUseHarnessAuth?.();
     if (id === "responsible_user" && canUseDefault)
@@ -184,6 +191,12 @@ export function AiConnectionSelect({
               <span className="flex size-5 shrink-0 items-center justify-center"><UserRound className="size-4" /></span>
               Responsible user’s default
               {!canUseDefault && " · Incompatible with this harness and model"}
+            </SelectItem>
+          )}
+          {onConnectLocal && (
+            <SelectItem value="connect_local">
+              <span className="flex size-5 shrink-0 items-center justify-center"><Monitor className="size-4" /></span>
+              Connect local server (LM Studio, InfVR)…
             </SelectItem>
           )}
           <SelectItem value="connect">

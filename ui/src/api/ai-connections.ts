@@ -4,6 +4,8 @@ import { api, type RequestOptions } from "./client";
 export const aiConnectionsApi = {
   /** Fork 31erGER: list the models of a local model server on the Paperclip host. */
   discoverLocalModels: (companyId: string, input: LocalModelDiscoveryRequest) => api.post<LocalModelDiscoveryResult>(`/companies/${companyId}/ai-connections/local-models`, input, { timeoutMs: 20_000 }),
+  /** Fork 31erGER: list live models of a saved local model connection on the Paperclip host. */
+  discoverLocalConnectionModels: (companyId: string, connectionId: string, grantId?: string) => api.get<LocalModelDiscoveryResult>(`/companies/${companyId}/ai-connections/${encodeURIComponent(connectionId)}/local-models${grantId ? `?grantId=${encodeURIComponent(grantId)}` : ""}`, { timeoutMs: 20_000 }),
   accountIdentity: (companyId: string, connectionId: string, grantId: string, options?: RequestOptions) => api.get<AiConnectionAccountIdentity>(`/companies/${companyId}/ai-connections/${connectionId}/identity?grantId=${encodeURIComponent(grantId)}`, { timeoutMs: 20_000, ...options }),
   loginSetup: (companyId: string, sessionId: string) => api.get<{ sessionId: string; intent: AiConnectionLoginIntent; environmentId: string; status: string; connectionId: string | null; grantId: string | null }>(`/companies/${companyId}/ai-connections/login/${encodeURIComponent(sessionId)}/setup`),
   probeUsage: (companyId: string, connectionId: string, grantId?: string) => api.get<AiConnectionUsage>(`/companies/${companyId}/ai-connections/${connectionId}/usage${grantId ? `?grantId=${encodeURIComponent(grantId)}` : ""}`),

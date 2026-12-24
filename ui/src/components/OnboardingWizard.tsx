@@ -72,6 +72,7 @@ import { useLocation, useNavigate, useParams } from "@/lib/router";
 import { useDialog } from "../context/DialogContext";
 import { useCompany } from "../context/CompanyContext";
 import { ApiError } from "../api/client";
+import { describeError } from "../api/errors"; // fork 31erGER
 import { companiesApi } from "../api/companies";
 import { useCompanyListQuery } from "../api/companies-query";
 import { agentsApi } from "../api/agents";
@@ -630,7 +631,17 @@ function OnboardingWizardInner({
     && Boolean(connectionModelState.error || (!connectionModels && !connectionModelState.loading));
   const connectionModelReady = (!isLocalSource && !hasGatewaySelection && !connectionModels) || Boolean(connectionModels
     && (!hasGatewaySelection || (!connectionModelState.error && !connectionModelState.refreshing))
-    && model.trim() && (connectionModels.models.length === 0 || connectionModels.models.some(entry => entry.id === model.trim())));
+    && model.trim()
+    && (connectionModels.isLocal || connectionModels.models.length === 0 || connectionModels.models.some(entry => entry.id === model.trim())));
+  // Fork 31erGER: auto-preselect a single loaded or sole discovered local model when empty.
+  useEffect(() => {
+    if (!isLocalSource || !connectionModels?.isLocal || model.trim()) return;
+    if (connectionModels.loadedModelIds.length === 1) {
+      setModel(connectionModels.loadedModelIds[0]!);
+    } else if (connectionModels.models.length === 1) {
+      setModel(connectionModels.models[0]!.id);
+    }
+  }, [isLocalSource, connectionModels?.isLocal, connectionModels?.loadedModelIds, connectionModels?.models, model]);
   createdCompanyIdRef.current = createdCompanyId;
 
   // The step the request wants, mirrored for the same reason. `initialStep` is
@@ -2932,6 +2943,22 @@ function OnboardingWizardInner({
                                 <Button type="button" variant="ghost" onClick={() => void connectionModelState.refresh()}>Retry</Button>
                               </p>
                             )}
+                            {connectionModels?.error && (
+                              <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                                <span>{describeError(connectionModels.error).body}</span>
+                                {connectionModels.refreshModels && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={connectionModels.refreshing}
+                                    onClick={() => void connectionModels.refreshModels?.()}
+                                  >
+                                    {connectionModels.refreshing ? "Retrying…" : "Retry"}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
                             {connectionModels && (
                               <ModelDropdown
                                 models={connectionModels.models}
@@ -2939,7 +2966,7 @@ function OnboardingWizardInner({
                                 onRefreshModels={connectionModels.refreshModels}
                                 refreshingModels={connectionModels.refreshing}
                                 value={model}
-                                onChange={setModel}
+                                onChange={(value) => setModel(connectionModels.resolveModel(value))}
                                 open={modelOpen}
                                 onOpenChange={setModelOpen}
                                 allowDefault={false}

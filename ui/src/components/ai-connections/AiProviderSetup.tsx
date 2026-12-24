@@ -1,20 +1,26 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Network, Monitor, Sparkles } from "lucide-react";
+import { Network, Monitor, Server, Sparkles } from "lucide-react";
 import {
   aiConnectionCatalogSlug,
   aiProviderRoutingSchema,
   createAiConnectionSchema,
+  defaultLocalConnectionName,
+  findLocalInferencePreset,
+  normalizeLocalEndpointInput,
   type AiProvider,
   type AiProviderRouting,
   type AiConnectionBinding,
   type AiManagedConnectionSummary,
+  type LocalInferencePresetId,
 } from "@paperclipai/shared";
 import { aiConnectionsApi } from "@/api/ai-connections";
 import { aiConnectionsQueryOptions } from "@/lib/ai-connections-query";
 import { queryKeys } from "@/lib/queryKeys";
 import { agentsApi } from "@/api/agents";
 import { describeError } from "@/api/errors";
+import { useDeploymentProfile } from "@/hooks/useDeploymentProfile"; // fork 31erGER
+import { LocalEndpointSetupForm } from "./LocalEndpointSetupForm"; // fork 31erGER
 import { LocalModelPicker } from "./LocalModelPicker";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { ConnectionChoiceList } from "@/features/connections/ConnectionChoiceList";
@@ -76,7 +82,7 @@ const providers = [
   {
     id: "local",
     name: "Local endpoint",
-    description: "LM Studio or another local model server",
+    description: "LM Studio, InfVR, llama.cpp, Ollama, or custom local server",
     advanced: true,
   },
 ] as const;
@@ -89,6 +95,7 @@ export function AiProviderSetup({
   initialProvider,
   initialProtocol,
   initialPluginKey,
+  initialLocalPreset,
   providerLabel,
   advancedOnly = false,
   providerGrid = false,
@@ -105,6 +112,7 @@ export function AiProviderSetup({
   initialProvider?: ProviderChoice;
   initialProtocol?: AiProviderRouting["protocol"];
   initialPluginKey?: string;
+  initialLocalPreset?: LocalInferencePresetId;
   providerLabel?: string;
   advancedOnly?: boolean;
   providerGrid?: boolean;
@@ -117,6 +125,9 @@ export function AiProviderSetup({
     binding: Exclude<AiConnectionBinding, { mode: "responsible_user" }>,
   ) => void;
 }) {
+  const { isLocal: isLocalProfile, profile: deploymentProfile } = useDeploymentProfile(); // fork 31erGER
+  const resolvedInitialLocalPreset = findLocalInferencePreset(initialLocalPreset ?? "lmstudio");
+  const [localPreset, setLocalPreset] = useState<LocalInferencePresetId>(initialLocalPreset ?? "lmstudio");
   const [pluginKey, setPluginKey] = useState<string | undefined>(
     reconnect?.routing?.kind === "plugin" ? reconnect.routing.pluginKey : initialPluginKey,
   );
@@ -139,12 +150,17 @@ export function AiProviderSetup({
   const [allAgentsChoice, setAllAgents] = useState<boolean>();
   const [agentIds, setAgentIds] = useState(new Set(agentId ? [agentId] : []));
   const [protocol, setProtocol] = useState<AiProviderRouting["protocol"]>(
-    reconnect?.routing?.protocol ?? initialProtocol ?? (initialProvider === "local" ? "chat" : "responses"),
+    reconnect?.routing?.protocol ?? initialProtocol ?? (initialProvider === "local" ? resolvedInitialLocalPreset.defaultProtocol : "responses"),
   );
   const [auth, setAuth] = useState<AiProviderRouting["auth"]>(
-    reconnect?.routing?.auth ?? (initialProvider === "local" ? "none" : "bearer"),
+    reconnect?.routing?.auth ?? (initialProvider === "local" ? resolvedInitialLocalPreset.defaultAuth : "bearer"),
   );
-  const [baseUrl, setBaseUrl] = useState(reconnect?.routing?.baseUrl ?? (initialProvider === "local" ? "http://localhost:1234/v1" : ""));
+  const [baseUrl, setBaseUrl] = useState(
+    reconnect?.routing?.baseUrl ?? (initialProvider === "local" ? resolvedInitialLocalPreset.defaultBaseUrl : ""),
+  );
+  const [localConnectionName, setLocalConnectionName] = useState(
+    reconnect?.name ?? (initialProvider === "local" ? defaultLocalConnectionName(resolvedInitialLocalPreset.id, resolvedInitialLocalPreset.defaultBaseUrl) : ""),
+  );
   const [region, setRegion] = useState(
     reconnect?.routing?.region ?? (initialProvider === "boundless" ? "us" : "us-east-1"),
   );
@@ -156,8 +172,16 @@ export function AiProviderSetup({
   const accounts = useQuery(aiConnectionsQueryOptions(companyId, { agentId }));
   const accountsView = useQueryView(accounts);
   const canManageConnections = accounts.data?.canManageConnections ?? false;
-  const ownership = reconnect?.ownership ?? ownershipChoice ?? (!agentId && canManageConnections ? "shared" : "personal");
-  const allAgents = allAgentsChoice ?? (!agentId && canManageConnections);
+  // fork 31erGER: local loopback servers (LM Studio, InfVR, llama.cpp, Ollama)
+  // belong to the host rather than one agent; default to company-shared / all
+  // agents whenever the operator can manage connections, even from an agent's
+  // Runtime screen, so every agent can immediately reuse the endpoint.
+  const defaultCompanyWideLocal = provider === "local" && canManageConnections;
+  const ownership =
+    reconnect?.ownership ??
+    ownershipChoice ??
+    ((!agentId || defaultCompanyWideLocal) && canManageConnections ? "shared" : "personal");
+  const allAgents = allAgentsChoice ?? ((!agentId || defaultCompanyWideLocal) && canManageConnections);
   const agents = useQuery({
     queryKey: ["agents", companyId, "provider-access"],
     queryFn: () => agentsApi.list(companyId),
@@ -166,7 +190,9 @@ export function AiProviderSetup({
   const pluginProviders = accounts.data?.pluginProviders ?? [];
   const selectedPlugin = pluginKey ? pluginProviders.find((p) => p.pluginKey === pluginKey) : undefined;
   const isPluginProvider = Boolean(pluginKey);
-  const label = providerLabel ?? selectedPlugin?.name ?? providers.find((p) => p.id === provider)?.name ?? (provider === "github" ? "GitHub Copilot" : "provider");
+  const label = provider === "local" && !reconnect
+    ? (providerLabel ?? (localConnectionName.trim() || "Local endpoint"))
+    : (providerLabel ?? selectedPlugin?.name ?? providers.find((p) => p.id === provider)?.name ?? (provider === "github" ? "GitHub Copilot" : "provider"));
   const advanced = reconnect ? Boolean(reconnect.routing) : isPluginProvider || ["openrouter", "boundless", "bedrock", "gateway", "local"].includes(provider ?? "");
   const effectiveProtocol = selectedPlugin?.protocol ?? (reconnect?.routing?.kind === "plugin" ? reconnect.routing.protocol : protocol);
   const nativeProvider: AiProvider =
@@ -185,17 +211,19 @@ export function AiProviderSetup({
             : (provider ?? "openai");
   const name =
     reconnect?.name ??
-    `${ownership === "personal" ? "My" : "Company"} ${
-      provider === "gateway" && baseUrl
-        ? (() => {
-            try {
-              return new URL(baseUrl).hostname;
-            } catch {
-              return label;
-            }
-          })()
-        : label
-    }`;
+    (provider === "local"
+      ? (localConnectionName.trim() || defaultLocalConnectionName(localPreset, baseUrl))
+      : `${ownership === "personal" ? "My" : "Company"} ${
+          provider === "gateway" && baseUrl
+            ? (() => {
+                try {
+                  return new URL(baseUrl).hostname;
+                } catch {
+                  return label;
+                }
+              })()
+            : label
+        }`);
   const complete = (result: {
     connectionId: string;
     grantId: string;
@@ -233,9 +261,11 @@ export function AiProviderSetup({
               ? { region }
               : provider === "boundless"
                 ? { region: region === "eu" ? "eu" : "us" }
-                : provider === "gateway" || provider === "local"
+                : provider === "gateway"
                   ? { baseUrl }
-                  : {}),
+                  : provider === "local"
+                    ? { baseUrl: normalizeLocalEndpointInput(baseUrl) || baseUrl }
+                    : {}),
             models: models
               .split(",")
               .map((id) => id.trim())
@@ -263,6 +293,23 @@ export function AiProviderSetup({
     },
   });
   function selectProvider(id: string) {
+    // Fork 31erGER: direct local server preset choices (LM Studio, InfVR, other local).
+    if (id.startsWith("local:")) {
+      const nextPresetId = id.slice("local:".length) as LocalInferencePresetId;
+      const preset = findLocalInferencePreset(nextPresetId);
+      setPluginKey(undefined);
+      setProvider("local");
+      setLocalPreset(nextPresetId);
+      setBaseUrl(preset.defaultBaseUrl);
+      setLocalConnectionName(defaultLocalConnectionName(nextPresetId, preset.defaultBaseUrl));
+      if (!initialProtocol) setProtocol(preset.defaultProtocol);
+      setAuth(preset.defaultAuth);
+      setModels("");
+      setStep("connect");
+      setApiKey("");
+      save.reset();
+      return;
+    }
     if (id.startsWith("plugin:")) {
       const nextPluginKey = id.slice("plugin:".length);
       const nextPlugin = pluginProviders.find((p) => p.pluginKey === nextPluginKey);
@@ -279,10 +326,58 @@ export function AiProviderSetup({
     setApiKey("");
     setAuth(id === "local" ? "none" : "bearer");
     if (id === "local") {
-      setBaseUrl("http://localhost:1234/v1");
-      if (!initialProtocol) setProtocol("chat");
+      const preset = findLocalInferencePreset("lmstudio");
+      setLocalPreset(preset.id);
+      setBaseUrl(preset.defaultBaseUrl);
+      setLocalConnectionName(defaultLocalConnectionName(preset.id, preset.defaultBaseUrl));
+      if (!initialProtocol) setProtocol(preset.defaultProtocol);
+      setModels("");
     }
     save.reset();
+  }
+  const localQuickOptions = [
+    {
+      id: "local:lmstudio",
+      name: "LM Studio",
+      description: "Local model server on localhost:1234",
+      icon: (
+        <span className="flex size-9 items-center justify-center rounded-lg bg-muted">
+          <Monitor className="size-5" />
+        </span>
+      ),
+    },
+    {
+      id: "local:infvr",
+      name: "InfVR",
+      description: "Local OpenAI-compatible wrapper on 127.0.0.1:8788",
+      icon: (
+        <span className="flex size-9 items-center justify-center rounded-lg bg-muted">
+          <Server className="size-5" />
+        </span>
+      ),
+    },
+    {
+      id: "local:custom",
+      name: "Other local endpoint",
+      description: "llama.cpp, Ollama, or any custom localhost port",
+      icon: (
+        <span className="flex size-9 items-center justify-center rounded-lg bg-muted">
+          <Monitor className="size-5" />
+        </span>
+      ),
+    },
+  ];
+  function renderChoiceOptions(
+    options: Array<{ id: string; name: string; description: string; icon: React.ReactNode }>,
+  ) {
+    if (providerGrid) return (
+      <div role="list" aria-label="Model providers" className="grid gap-2 sm:grid-cols-2">
+        {options.map(p => <PluginTile key={p.id} slug={p.id} name={p.name}
+          description={p.description} brandKey={p.id} icon={p.icon}
+          state="available" statusLabel="" action={null} onOpen={() => selectProvider(p.id)} />)}
+      </div>
+    );
+    return <ConnectionChoiceList choices={options} onSelect={selectProvider} />;
   }
   function choices(advancedFilter?: boolean) {
     const pluginOptions = advancedFilter === true
@@ -306,27 +401,47 @@ export function AiProviderSetup({
               </span>
             ),
           }));
+    const mapProvider = (p: (typeof providers)[number]) => ({
+      ...p,
+      icon: p.id === "gateway" || p.id === "local" ? (
+        <span className="flex size-9 items-center justify-center rounded-lg bg-muted">
+          {p.id === "gateway" ? <Network className="size-5" /> : <Monitor className="size-5" />}
+        </span>
+      ) : <AppLogo name={p.name} brandKey={aiConnectionCatalogSlug(p.id)} />,
+    });
+    // Fork 31erGER: promote LM Studio, InfVR, and other local endpoints to the top in local profiles.
+    if (isLocalProfile) {
+      if (deploymentProfile === "local_only") {
+        if (advancedFilter === false) {
+          return renderChoiceOptions([...localQuickOptions, ...pluginOptions]);
+        }
+        if (advancedFilter === true) {
+          const remoteProviders = providers.filter((p) => p.id !== "local").map(mapProvider);
+          return renderChoiceOptions(advancedOnly ? [...localQuickOptions, ...remoteProviders] : remoteProviders);
+        }
+        return renderChoiceOptions([
+          ...localQuickOptions,
+          ...pluginOptions,
+          ...providers.filter((p) => p.id !== "local").map(mapProvider),
+        ]);
+      }
+      const filteredProviders = providers
+        .filter((p) => p.id !== "local" && (advancedFilter === undefined || ("advanced" in p) === advancedFilter))
+        .map(mapProvider);
+      const includeLocal = advancedFilter === undefined || advancedFilter === false || advancedOnly;
+      return renderChoiceOptions([
+        ...(includeLocal ? localQuickOptions : []),
+        ...pluginOptions,
+        ...filteredProviders,
+      ]);
+    }
     const options = [
       ...pluginOptions,
       ...providers
         .filter(p => advancedFilter === undefined || ("advanced" in p) === advancedFilter)
-        .map(p => ({
-          ...p,
-          icon: p.id === "gateway" || p.id === "local" ? (
-            <span className="flex size-9 items-center justify-center rounded-lg bg-muted">
-              {p.id === "gateway" ? <Network className="size-5" /> : <Monitor className="size-5" />}
-            </span>
-          ) : <AppLogo name={p.name} brandKey={aiConnectionCatalogSlug(p.id)} />,
-        })),
+        .map(mapProvider),
     ];
-    if (providerGrid) return (
-      <div role="list" aria-label="Model providers" className="grid gap-2 sm:grid-cols-2">
-        {options.map(p => <PluginTile key={p.id} slug={p.id} name={p.name}
-          description={p.description} brandKey={p.id} icon={p.icon}
-          state="available" statusLabel="" action={null} onOpen={() => selectProvider(p.id)} />)}
-      </div>
-    );
-    return <ConnectionChoiceList choices={options} onSelect={selectProvider} />;
+    return renderChoiceOptions(options);
   }
   const modelSettings = (
     <div className="space-y-3">
@@ -397,7 +512,7 @@ export function AiProviderSetup({
           {choices(false)}
           <details>
             <summary className="cursor-pointer text-sm text-muted-foreground">
-              Advanced providers
+              {deploymentProfile === "local_only" ? "Cloud & remote providers" : "Advanced providers"}
             </summary>
             <div className="pt-4">{choices(true)}</div>
           </details>
@@ -488,130 +603,154 @@ export function AiProviderSetup({
               )}
             </div>
           )}
-          {(provider === "gateway" || provider === "local") && (
+          {/* Fork 31erGER: streamlined local endpoint setup (LM Studio, InfVR, llama.cpp, Ollama, custom). */}
+          {provider === "local" && !reconnect ? (
+            <LocalEndpointSetupForm
+              companyId={companyId}
+              initialPreset={localPreset}
+              connectionName={localConnectionName}
+              onConnectionNameChange={setLocalConnectionName}
+              baseUrl={baseUrl}
+              onBaseUrlChange={setBaseUrl}
+              protocol={protocol}
+              onProtocolChange={setProtocol}
+              initialProtocol={initialProtocol}
+              auth={auth}
+              onAuthChange={setAuth}
+              apiKey={apiKey}
+              onApiKeyChange={setApiKey}
+              models={models}
+              onModelsChange={setModels}
+              disabled={save.isPending}
+            />
+          ) : (
             <>
-              <label className="block space-y-2 text-xs text-muted-foreground">
-                Provider URL
-                <Input
-                  aria-label="Provider URL"
-                  placeholder={
-                    provider === "local"
-                      ? "http://localhost:1234/v1"
-                      : "https://gateway.example.com/v1"
-                  }
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  disabled={Boolean(reconnect)}
-                />
-              </label>
-              <label className="block space-y-2 text-xs text-muted-foreground">
-                API format
-                <Select
-                  value={protocol}
-                  onValueChange={(v) => {
-                    setProtocol(v as typeof protocol);
-                    if (v !== "messages" && auth === "api_key")
-                      setAuth("bearer");
-                  }}
-                  disabled={Boolean(reconnect) || Boolean(initialProtocol)}
-                >
-                  <SelectTrigger aria-label="API format" className={cn("w-full", ANALYTICS_MASK_CLASS)}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className={ANALYTICS_MASK_CLASS}>
-                    <SelectItem value="responses">
-                      OpenAI Responses · Codex
-                    </SelectItem>
-                    <SelectItem value="messages">
-                      Anthropic Messages · Claude
-                    </SelectItem>
-                    <SelectItem value="chat">
-                      Chat Completions · OpenCode, Hermes, Pi
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </label>
+              {(provider === "gateway" || provider === "local") && (
+                <>
+                  <label className="block space-y-2 text-xs text-muted-foreground">
+                    Provider URL
+                    <Input
+                      aria-label="Provider URL"
+                      placeholder={
+                        provider === "local"
+                          ? "http://localhost:1234/v1"
+                          : "https://gateway.example.com/v1"
+                      }
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      disabled={Boolean(reconnect)}
+                    />
+                  </label>
+                  <label className="block space-y-2 text-xs text-muted-foreground">
+                    API format
+                    <Select
+                      value={protocol}
+                      onValueChange={(v) => {
+                        setProtocol(v as typeof protocol);
+                        if (v !== "messages" && auth === "api_key")
+                          setAuth("bearer");
+                      }}
+                      disabled={Boolean(reconnect) || Boolean(initialProtocol)}
+                    >
+                      <SelectTrigger aria-label="API format" className={cn("w-full", ANALYTICS_MASK_CLASS)}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className={ANALYTICS_MASK_CLASS}>
+                        <SelectItem value="responses">
+                          OpenAI Responses · Codex
+                        </SelectItem>
+                        <SelectItem value="messages">
+                          Anthropic Messages · Claude
+                        </SelectItem>
+                        <SelectItem value="chat">
+                          Chat Completions · OpenCode, Hermes, Pi
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </label>
+                </>
+              )}
+              {provider === "bedrock" && (
+                <label className="block space-y-2 text-xs text-muted-foreground">
+                  AWS region
+                  <Input
+                    aria-label="AWS region"
+                    value={region}
+                    onChange={(e) => setRegion(e.target.value)}
+                    disabled={Boolean(reconnect)}
+                  />
+                </label>
+              )}
+              {provider === "boundless" && (
+                <label className="block space-y-2 text-xs text-muted-foreground">
+                  Region
+                  <Select
+                    value={region === "eu" ? "eu" : "us"}
+                    onValueChange={(v) => setRegion(v)}
+                    disabled={Boolean(reconnect)}
+                  >
+                    <SelectTrigger aria-label="Region" className={cn("w-full", ANALYTICS_MASK_CLASS)}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className={ANALYTICS_MASK_CLASS}>
+                      <SelectItem value="us">
+                        US · api.inference.boundless.network
+                      </SelectItem>
+                      <SelectItem value="eu">
+                        EU · api.eu.inference.boundless.network
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </label>
+              )}
+              {!isPluginProvider && provider !== "openrouter" && provider !== "boundless" && (
+                <label className="block space-y-2 text-xs text-muted-foreground">
+                  Authentication
+                  <Select
+                    value={auth}
+                    onValueChange={(v) => setAuth(v as typeof auth)}
+                    disabled={Boolean(reconnect)}
+                  >
+                    <SelectTrigger aria-label="Authentication" className={cn("w-full", ANALYTICS_MASK_CLASS)}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className={ANALYTICS_MASK_CLASS}>
+                      <SelectItem value="bearer">
+                        {provider === "bedrock"
+                          ? "Bedrock API key"
+                          : "Bearer token"}
+                      </SelectItem>
+                      {provider !== "bedrock" && (
+                        <>
+                          {protocol === "messages" && (
+                            <SelectItem value="api_key">
+                              API key · x-api-key
+                            </SelectItem>
+                          )}
+                          <SelectItem value="none">No authentication</SelectItem>
+                        </>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </label>
+              )}
+              {
+                !isPluginProvider && auth !== "none" && (
+                  <label className="block space-y-2 text-xs text-muted-foreground">
+                    API key
+                    <Input
+                      aria-label="API key"
+                      type="password"
+                      autoComplete="new-password"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                    />
+                  </label>
+                )
+              }
+              {reconnect && !isPluginProvider && <details><summary className="cursor-pointer text-sm text-muted-foreground">Model settings</summary>{modelSettings}</details>}
             </>
           )}
-          {provider === "bedrock" && (
-            <label className="block space-y-2 text-xs text-muted-foreground">
-              AWS region
-              <Input
-                aria-label="AWS region"
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                disabled={Boolean(reconnect)}
-              />
-            </label>
-          )}
-          {provider === "boundless" && (
-            <label className="block space-y-2 text-xs text-muted-foreground">
-              Region
-              <Select
-                value={region === "eu" ? "eu" : "us"}
-                onValueChange={(v) => setRegion(v)}
-                disabled={Boolean(reconnect)}
-              >
-                <SelectTrigger aria-label="Region" className={cn("w-full", ANALYTICS_MASK_CLASS)}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className={ANALYTICS_MASK_CLASS}>
-                  <SelectItem value="us">
-                    US · api.inference.boundless.network
-                  </SelectItem>
-                  <SelectItem value="eu">
-                    EU · api.eu.inference.boundless.network
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-          )}
-          {!isPluginProvider && provider !== "openrouter" && provider !== "boundless" && (
-            <label className="block space-y-2 text-xs text-muted-foreground">
-              Authentication
-              <Select
-                value={auth}
-                onValueChange={(v) => setAuth(v as typeof auth)}
-                disabled={Boolean(reconnect)}
-              >
-                <SelectTrigger aria-label="Authentication" className={cn("w-full", ANALYTICS_MASK_CLASS)}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className={ANALYTICS_MASK_CLASS}>
-                  <SelectItem value="bearer">
-                    {provider === "bedrock"
-                      ? "Bedrock API key"
-                      : "Bearer token"}
-                  </SelectItem>
-                  {provider !== "bedrock" && (
-                    <>
-                      {protocol === "messages" && (
-                        <SelectItem value="api_key">
-                          API key · x-api-key
-                        </SelectItem>
-                      )}
-                      <SelectItem value="none">No authentication</SelectItem>
-                    </>
-                  )}
-                </SelectContent>
-              </Select>
-            </label>
-          )}
-          {
-            !isPluginProvider && auth !== "none" && (
-              <label className="block space-y-2 text-xs text-muted-foreground">
-                API key
-                <Input
-                  aria-label="API key"
-                  type="password"
-                  autoComplete="new-password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                />
-              </label>
-            )
-          }
-          {provider === "local" ? modelSettings : reconnect && !isPluginProvider && <details><summary className="cursor-pointer text-sm text-muted-foreground">Model settings</summary>{modelSettings}</details>}
           <p className="text-xs text-muted-foreground">
             Test the connection with your chosen model in the agent’s execution
             environment after connecting.
@@ -638,6 +777,7 @@ export function AiProviderSetup({
               disabled={
                 save.isPending || accounts.isPending || accountsView.kind === "reconnecting" || accountsView.kind === "error" ||
                 (!reconnect && ownership === "shared" && !allAgents && agentIds.size === 0) ||
+                (provider === "local" && !reconnect && !baseUrl.trim()) ||
                 (isPluginProvider ? Boolean(selectedPlugin && !selectedPlugin.available) : (auth !== "none" && !apiKey.trim()))
               }
             >

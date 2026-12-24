@@ -197,9 +197,9 @@ export function aiConnectionRoutes(db: Db, options: Parameters<typeof supportsLo
     const { expectedRevision } = z.object({ expectedRevision: z.number().int().positive() }).strict().parse(req.body);
     res.json(await pools.remove(companyId, poolId, expectedRevision, responsibleUserForAiRequest(req)!, connectionRequestContext(req)));
   });
-  // Fork 31erGER: list the models of a local model server (LM Studio,
-  // llama.cpp) on this host, so the board picks model IDs instead of typing
-  // them. Read-only; loopback URLs only.
+  // Fork 31erGER: list the models of a local model server (LM Studio, InfVR,
+  // llama.cpp, Ollama) on this host, so the board picks model IDs instead of
+  // typing them. Read-only; loopback URLs only.
   router.post("/companies/:companyId/ai-connections/local-models", validate(localModelDiscoveryRequestSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     assertBoard(req);
@@ -207,6 +207,31 @@ export function aiConnectionRoutes(db: Db, options: Parameters<typeof supportsLo
     res.setHeader("Cache-Control", "no-store");
     res.json(await discoverLocalModels(localModelDiscoveryRequestSchema.parse(req.body)));
   });
+  // Fork 31erGER: list live models for a saved local endpoint connection
+  // (enforcing company/grant visibility and resolving any stored bearer key server-side).
+  router.get(
+    "/companies/:companyId/ai-connections/:connectionId/local-models",
+    managementGuard("connections:read", "GET /companies/:companyId/ai-connections/:connectionId/local-models", { personal: true }),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      assertBoard(req);
+      assertCompanyAccess(req, companyId);
+      const connectionId = z.string().uuid().safeParse(req.params.connectionId);
+      const grantId = z.string().uuid().optional().safeParse(req.query.grantId);
+      if (!connectionId.success || !grantId.success) throw unprocessable("Invalid connection or grant ID");
+      res.setHeader("Cache-Control", "no-store");
+      const actor = getActorInfo(req);
+      res.json(
+        await service.discoverLocalConnectionModels(
+          companyId,
+          responsibleUserForAiRequest(req)!,
+          connectionId.data,
+          grantId.data,
+          { actorType: actor.actorType, actorId: actor.actorId, heartbeatRunId: actor.runId },
+        ),
+      );
+    },
+  );
   router.post("/companies/:companyId/ai-connections/local/attempts", managementGuard("connections:configure", "POST /companies/:companyId/ai-connections/local/attempts", { personal: true }), validate(localAiLoginStartSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     const { restart, ...intent } = localAiLoginStartSchema.parse(req.body);

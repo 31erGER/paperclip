@@ -16,6 +16,7 @@ import { aiConnectionsQueryOptions } from "@/lib/ai-connections-query";
 import { queryKeys } from "@/lib/queryKeys";
 import { describeError } from "@/api/errors";
 import { useQueryView } from "@/components/QueryView";
+import { useDeploymentProfile } from "@/hooks/useDeploymentProfile"; // fork 31erGER
 import { AiConnectionSelect } from "./AiConnectionSelect";
 import { AiProviderSetup } from "./AiProviderSetup";
 import { AiConnectionCredentialStep } from "./AiConnectionCredentialStep";
@@ -124,15 +125,19 @@ export function AiConnectionField({
   const [pendingAdoption, setPendingAdoption] = useState<AiRuntimeConnectionBinding>();
   const [connecting, setConnecting] = useState(false);
   const [advancedSetup, setAdvancedSetup] = useState(false);
+  const [directLocalSetup, setDirectLocalSetup] = useState(false); // fork 31erGER
+  const { isLocal: isLocalProfile, profile: deploymentProfile } = useDeploymentProfile(); // fork 31erGER
   const viewGeneration = useRef(0);
   const generation = viewGeneration.current;
-  const showSetup = (advanced: boolean) => {
+  const showSetup = (advanced: boolean, localDirect = false) => {
     viewGeneration.current++;
     setAdvancedSetup(advanced);
+    setDirectLocalSetup(localDirect);
   };
   const closeConnection = () => {
     viewGeneration.current++;
     setConnecting(false);
+    setDirectLocalSetup(false);
   };
   const [reconnecting, setReconnecting] = useState<AiManagedConnectionSummary>();
   const [allAgents, setAllAgents] = useState(true);
@@ -168,10 +173,10 @@ export function AiConnectionField({
       closeConnection();
     },
   });
-  const openConnection = (reconnect?: AiManagedConnectionSummary) => {
+  const openConnection = (reconnect?: AiManagedConnectionSummary, localDirect = false) => {
     returnFocus.current = document.activeElement as HTMLElement;
     setReconnecting(reconnect);
-    showSetup(!reconnect && (preferAdvanced || provider === "openrouter"));
+    showSetup(!reconnect && (localDirect || preferAdvanced || provider === "openrouter" || deploymentProfile === "local_only"), localDirect);
     setAllAgents(accounts.data?.canManageConnections ?? false);
     setSavedAccount(undefined);
     selectDefault.reset();
@@ -230,6 +235,9 @@ export function AiConnectionField({
           changeBinding(aiConnectionBindingSchema.parse(binding))
         }
         onConnect={() => openConnection()}
+        onConnectLocal={isLocalProfile || adapterType === "pi_local" || adapterType === "hermes_local" || adapterType === "opencode_local"
+          ? () => openConnection(undefined, true)
+          : undefined}
         onReconnect={(!value || value.mode === "responsible_user") && personalDefault && personalDefault.status !== "connected" ? () => openConnection(personalDefault) : undefined}
         onRetry={accountsView.retry}
       />}
@@ -284,12 +292,14 @@ export function AiConnectionField({
           <MotionConfig reducedMotion="user">
           <AccountDialogBody view={advancedSetup ? "advanced" : "account"}>
           {advancedSetup ? <AiProviderSetup
-            providerGrid
-            hideProviderHeading
+            key={directLocalSetup ? "local-direct" : "provider-picker"}
+            providerGrid={!directLocalSetup}
+            hideProviderHeading={!directLocalSetup}
+            initialProvider={directLocalSetup ? "local" : undefined}
             companyId={companyId} agentId={agentId} environmentId={environmentId}
             advancedOnly={preferAdvanced}
             initialProtocol={adapterType === "claude_local" ? "messages" : adapterType === "codex_local" ? "responses" : "chat"}
-            onCancel={() => preferAdvanced ? closeConnection() : showSetup(false)}
+            onCancel={() => directLocalSetup || preferAdvanced || deploymentProfile === "local_only" ? closeConnection() : showSetup(false)}
             onComplete={binding => {
               if (generation !== viewGeneration.current) return;
               void client.invalidateQueries({ queryKey: queryKeys.aiConnections.all(companyId) });

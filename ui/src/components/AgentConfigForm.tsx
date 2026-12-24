@@ -2536,7 +2536,24 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
               {refreshModelsError ? (
                 <p className="text-xs text-destructive">{refreshModelsError}</p>
               ) : connectionModelsError ? (
-                <p className="text-xs text-destructive">{describeError(connectionModelsError).body}</p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-destructive" role="alert">
+                  <span>{describeError(connectionModelsError).body}</span>
+                  {connectionModels?.refreshModels && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={connectionModels.refreshing}
+                      onClick={() => void connectionModels.refreshModels?.()}
+                    >
+                      {connectionModels.refreshing ? "Retrying…" : "Retry"}
+                    </Button>
+                  )}
+                </div>
+              ) : connectionModels?.isLocal && !connectionModels.isLoading && connectionModels.models.length === 0 ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  No models reported by {connectionModels.baseUrl ?? "this local server"}. Load a model on the server and refresh, or enter a model ID manually.
+                </p>
               ) : !connectionModels && fetchedModelsView.kind === "error" ? (
                 <QueryErrorState
                   size="inline"
@@ -4964,7 +4981,7 @@ export function ModelDropdown({
     <Field label="Model" hint={help.model}>
       <SelectPopover aria-label="Model" value={value}
         displayValue={<span className={cn("truncate", !value && "text-muted-foreground")}>
-          {selected?.label ?? (value || (allowDefault ? (defaultLabel ?? "Default") : required ? "Select model (required)" : "Select model"))}
+          {selected?.label ?? (value || (loadingModels ? "Loading models…" : allowDefault ? (defaultLabel ?? "Default") : required ? "Select model (required)" : "Select model"))}
         </span>}
         open={open}
         onOpenChange={(nextOpen) => {
@@ -5124,6 +5141,11 @@ export function ModelDropdown({
                 <span>Use manual model</span>
                 <span className="text-xs font-mono text-muted-foreground">{manualModel}</span>
               </button>
+            )}
+            {loadingModels && models.length === 0 && (
+              <p role="status" className="px-2 py-2 text-xs text-muted-foreground">
+                Loading models…
+              </p>
             )}
             {groupedModels.map((group) => (
               <div key={group.provider} className="mb-1 last:mb-0">

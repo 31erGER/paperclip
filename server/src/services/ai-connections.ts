@@ -39,6 +39,7 @@ import {
   type AiManagedConnectionSummary,
   type AiConnectionAccountIdentity,
   type AiConnectionUsage,
+  type LocalModelDiscoveryResult,
   type CreateAiConnection,
   type AiConnectionLoginIntent,
 } from "@paperclipai/shared";
@@ -52,6 +53,7 @@ import { logActivity } from "./activity-log.js";
 import { secretService } from "./secrets.js";
 import { probeAiConnectionUsage } from "./ai-connection-usage.js";
 import { probeAiAccountIdentity } from "./ai-account-identity.js";
+import { discoverLocalModels } from "./local-model-discovery.js"; // fork 31erGER
 import { emitModelConnectedAfterCommit } from "./product-telemetry.js";
 
 /** Same human audience displayed by the existing Connections identity controls. */
@@ -264,6 +266,35 @@ export function aiConnectionService(db: Db) {
     const value = ["anthropic", "openai"].includes(metadata.provider) && metadata.method === "subscription" && !metadata.routing
       ? await credential(row, 0, { actorType: "user", actorId: userId, ...audit, responsibleUserId: userId }) : "";
     return { ...identity, ...await probeAiAccountIdentity(metadata, value) };
+  }
+  /** Fork 31erGER: query live models for a saved local endpoint (resolving any stored API key server-side). */
+  async function discoverLocalConnectionModels(
+    companyId: string,
+    userId: string,
+    connectionId: string,
+    grantId?: string,
+    audit?: { actorType: "user" | "agent" | "system"; actorId: string; heartbeatRunId?: string | null },
+    fetchImpl?: typeof fetch,
+  ): Promise<LocalModelDiscoveryResult> {
+    const { row, metadata } = await readableAccount(companyId, userId, connectionId, grantId);
+    if (
+      row.grant.status !== "active" ||
+      !row.connection.enabled ||
+      row.connection.status !== "active" ||
+      row.connection.healthStatus !== "ok"
+    ) {
+      throw unprocessable("Reconnect or enable this local connection before listing models.");
+    }
+    if (metadata.routing?.kind !== "local" || !metadata.routing.baseUrl) {
+      throw unprocessable("Live local model discovery is only supported for local endpoints.");
+    }
+    const apiKey = metadata.routing.auth !== "none"
+      ? await credential(row, 0, { actorType: "user", actorId: userId, ...audit, responsibleUserId: userId })
+      : undefined;
+    return discoverLocalModels(
+      { baseUrl: metadata.routing.baseUrl, ...(apiKey ? { apiKey } : {}) },
+      fetchImpl,
+    );
   }
   async function select(input: {
     companyId: string;
@@ -1446,5 +1477,5 @@ export function aiConnectionService(db: Db) {
       grantIds: grants.filter((grant) => grant.status !== "revoked").map((grant) => grant.id),
     };
   }
-  return { list, selectDecision, selectFastResponse, selectImageGeneration, selectPromptInjectionPrevention, quotaAccounts, subscriptionAccounts: (companyId: string, userId: string) => quotaAccounts(companyId, userId, true), refreshQuotaCredential, select, credential, runtimeCredential, probeUsage, accountIdentity, save, setDefault, updateSettings, membership, markAuthenticationFailed };
+  return { list, selectDecision, selectFastResponse, selectImageGeneration, selectPromptInjectionPrevention, quotaAccounts, subscriptionAccounts: (companyId: string, userId: string) => quotaAccounts(companyId, userId, true), refreshQuotaCredential, select, credential, runtimeCredential, probeUsage, accountIdentity, discoverLocalConnectionModels, save, setDefault, updateSettings, membership, markAuthenticationFailed };
 }

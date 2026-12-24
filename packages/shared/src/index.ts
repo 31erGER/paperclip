@@ -3201,6 +3201,7 @@ export * from "./accounting.js";
 export * from "./ai-provider-routing.js";
 export * from "./ai-provider-plugin.js";
 export * from "./local-model-discovery.js"; // fork 31erGER
+export * from "./local-inference-presets.js"; // fork 31erGER
 export { aiConnectionRouterSlug, aiConnectionRouterAppDefinition, aiConnectionRouterPluginKey } from "./ai-connection-router.js";
 export { isAppAggregator, aggregatorManagementUrl, aggregatorAppsSyncSchema, aggregatorAppsRefreshSchema, arcadeDiscoverySetupSchema, type AggregatorAppSnapshot, type AggregatorAppsResponse, type ArcadeDiscoverySetupInput } from "./aggregator-apps.js";
 

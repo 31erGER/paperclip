@@ -9,6 +9,7 @@ import {
   type AiRuntimeConnectionBinding,
 } from "@paperclipai/shared";
 import { aiConnectionsQueryOptions } from "@/lib/ai-connections-query";
+import { aiConnectionsApi } from "@/api/ai-connections"; // fork 31erGER
 import { agentsApi } from "@/api/agents";
 import { useQueryView } from "@/components/QueryView";
 import { queryKeys } from "@/lib/queryKeys";
@@ -85,7 +86,7 @@ export function resolveModelForAiConnectionChange({
         ? { status: "update", model: "" }
         : { status: "keep" };
     }
-    if (harness === "opencode_local") {
+    if (["opencode_local", "pi_local"].includes(harness)) {
       return trimmedModel && !trimmedModel.startsWith("paperclip/")
         ? { status: "update", model: "" }
         : { status: "keep" };
@@ -128,6 +129,7 @@ export function useConnectionModelsState(
   const routing = connection?.routing;
   const openRouter = !localOnly && (routing?.kind === "openrouter" || (!routing && binding?.provider === "openrouter"));
   const boundless = !localOnly && routing?.kind === "boundless";
+  const isLocalConnection = Boolean(connection && routing?.kind === "local");
   const catalogProvider = openRouter ? "openrouter" : boundless ? "boundless" : undefined;
   const discover = Boolean(catalogProvider && !routing?.models.length);
   const pendingManualRefreshCountRef = useRef(0);
@@ -148,26 +150,90 @@ export function useConnectionModelsState(
     staleTime: 60_000,
   });
   const catalogView = useQueryView(catalog);
+  // Fork 31erGER: query live models for saved local endpoints (LM Studio, InfVR, llama.cpp, Ollama).
+  const localModels = useQuery({
+    queryKey: [
+      "local-connection-models",
+      companyId,
+      connection?.id ?? null,
+      connection?.grantId ?? null,
+      routing?.baseUrl ?? null,
+    ],
+    queryFn: () =>
+      aiConnectionsApi.discoverLocalConnectionModels(
+        companyId!,
+        connection!.id,
+        connection!.grantId,
+      ),
+    enabled: Boolean(companyId && isLocalConnection && connection?.status === "connected"),
+    retry: false,
+    staleTime: 15_000,
+  });
+  const localModelsView = useQueryView(localModels);
   const effectiveRouting: AiProviderRouting | undefined = routing ?? (openRouter
     ? { kind: "openrouter", protocol: "chat", auth: "bearer", models: [] }
     : undefined);
-  const modelOptions = discover
-    ? (catalog.data ?? []).map((m) => ({
+  const modelOptions = (() => {
+    if (discover) {
+      return (catalog.data ?? []).map((m) => ({
         ...m,
         id: openRouter
           ? (["opencode_local", "pi_local"].includes(harness) ? m.id : m.id.replace(/^openrouter\//, ""))
           : m.id,
-      }))
-    : routing?.models ?? [];
+      }));
+    }
+    if (isLocalConnection) {
+      const seen = new Set<string>();
+      const merged: Array<{ id: string; label?: string }> = [];
+      for (const live of localModels.data?.models ?? []) {
+        if (seen.has(live.id)) continue;
+        seen.add(live.id);
+        merged.push({
+          id: live.id,
+          label: live.loaded ? `${live.id} (loaded)` : live.id,
+        });
+      }
+      for (const saved of routing?.models ?? []) {
+        if (seen.has(saved.id)) continue;
+        seen.add(saved.id);
+        merged.push({ id: saved.id, label: saved.label ?? saved.id });
+      }
+      return merged;
+    }
+    return routing?.models ?? [];
+  })();
+  const routedModels = effectiveRouting
+    ? (() => {
+        const seenRouted = new Set<string>();
+        const list: Array<{ id: string; label: string }> = [];
+        for (const m of modelOptions) {
+          const routedId = aiRoutingModel(effectiveRouting, harness, m.id);
+          if (seenRouted.has(routedId)) continue;
+          seenRouted.add(routedId);
+          list.push({ id: routedId, label: m.label ?? m.id });
+        }
+        return list;
+      })()
+    : [];
+  const loadedModelIds = effectiveRouting && isLocalConnection
+    ? (localModels.data?.models ?? [])
+        .filter((m) => m.loaded)
+        .map((m) => aiRoutingModel(effectiveRouting, harness, m.id))
+    : [];
   const connectionModels = effectiveRouting
     ? {
-        models: modelOptions.map((m) => ({
-          id: aiRoutingModel(effectiveRouting, harness, m.id),
-          label: m.label ?? m.id,
-        })),
-        isLoading: discover && (catalog.isLoading || catalogView.kind === "reconnecting"),
-        error: discover && catalogView.kind === "error" ? catalog.error : null,
-        refreshing: discover && catalog.isFetching,
+        models: routedModels,
+        isLoading:
+          (discover && (catalog.isLoading || catalogView.kind === "reconnecting")) ||
+          (isLocalConnection && (localModels.isLoading || localModelsView.kind === "reconnecting")),
+        error: discover && catalogView.kind === "error"
+          ? catalog.error
+          : isLocalConnection && localModels.isError
+            ? localModels.error
+            : null,
+        refreshing:
+          (discover && catalog.isFetching) ||
+          (isLocalConnection && localModels.isFetching),
         refreshModels: discover
           ? async () => {
               if (!companyId) return;
@@ -178,9 +244,18 @@ export function useConnectionModelsState(
                 pendingManualRefreshCountRef.current = Math.max(0, pendingManualRefreshCountRef.current - 1);
               }
             }
-          : undefined,
+          : isLocalConnection
+            ? async () => {
+                if (!companyId) return;
+                await localModels.refetch();
+              }
+            : undefined,
         resolveModel: (model: string) =>
           aiRoutingModel(effectiveRouting, harness, model),
+        isLocal: isLocalConnection,
+        connectionName: connection?.name,
+        baseUrl: routing?.baseUrl,
+        loadedModelIds,
       }
     : undefined;
   return {

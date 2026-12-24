@@ -13,7 +13,7 @@ import { queryKeys } from "@/lib/queryKeys";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { Button } from "@/components/ui/button";
 import { ConnectionSetupFlow } from "@/features/connections/ConnectionSetupFlow";
-import { aiProviderSetupPreset, type ToolConnectionCredentialSource } from "@paperclipai/shared";
+import { aiProviderSetupPreset, isLocalInferencePresetId, type ToolConnectionCredentialSource } from "@paperclipai/shared";
 import { useCompany } from "@/context/CompanyContext";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/router";
 import { consumeSkillSourceReturn, skillSourceReturnPath } from "@/lib/skill-source-connect-return";
@@ -30,6 +30,8 @@ export function AppsConnect({ byoOnly = false, credentialSource = "paperclip_vau
   const [searchParams] = useSearchParams();
   const { appKey } = useParams<{ appKey?: string }>();
   const source = searchParams.get("source") ?? appKey ?? searchParams.get("appKey");
+  const rawPreset = searchParams.get("preset");
+  const initialLocalPreset = isLocalInferencePresetId(rawPreset) ? rawPreset : undefined; // fork 31erGER
   const reconnectId = searchParams.get("reconnect");
   const aiLoginId = searchParams.get("aiLogin");
   const login = useQuery({ queryKey: ["ai-login-setup", selectedCompanyId, aiLoginId],
@@ -109,6 +111,7 @@ export function AppsConnect({ byoOnly = false, credentialSource = "paperclip_vau
       companyId={selectedCompanyId}
       reconnect={aiReconnect}
       initialProvider={preset?.provider}
+      initialLocalPreset={preset?.provider === "local" ? initialLocalPreset : undefined}
       initialProtocol={preset?.protocol ?? pluginProvider?.protocol}
       initialPluginKey={pluginProvider?.pluginKey}
       providerLabel={preset?.label ?? pluginProvider?.name}

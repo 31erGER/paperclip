@@ -10,12 +10,14 @@ import { resolveModelForAiConnectionChange, useConnectionModels } from "./useCon
 
 const mocks = vi.hoisted(() => ({
   listConnections: vi.fn(),
+  discoverLocalConnectionModels: vi.fn(),
   adapterModels: vi.fn(),
 }));
 
 vi.mock("@/api/ai-connections", () => ({
   aiConnectionsApi: {
     list: (...args: unknown[]) => mocks.listConnections(...args),
+    discoverLocalConnectionModels: (...args: unknown[]) => mocks.discoverLocalConnectionModels(...args),
   },
 }));
 
@@ -221,6 +223,186 @@ describe("useConnectionModels OpenRouter refresh", () => {
     expect(mocks.adapterModels).toHaveBeenCalledWith("company-1", "opencode_local", {
       provider: "boundless",
     });
+  });
+
+  it("queries live models for saved local connections (LM Studio & InfVR), prefixes paperclip/ for pi_local, and supports refresh", async () => {
+    mocks.listConnections.mockReset().mockResolvedValue({
+      currentUserId: "user-1",
+      connections: [
+        {
+          id: "conn-lmstudio",
+          grantId: "grant-lmstudio",
+          companyId: "company-1",
+          name: "LM Studio",
+          provider: "openai",
+          method: "api_key",
+          ownership: "shared",
+          isDefault: false,
+          status: "connected",
+          routing: {
+            kind: "local",
+            protocol: "chat",
+            auth: "none",
+            baseUrl: "http://localhost:1234/v1",
+            models: [],
+          },
+        },
+        {
+          id: "conn-infvr",
+          grantId: "grant-infvr",
+          companyId: "company-1",
+          name: "InfVR",
+          provider: "openai",
+          method: "api_key",
+          ownership: "shared",
+          isDefault: false,
+          status: "connected",
+          routing: {
+            kind: "local",
+            protocol: "chat",
+            auth: "none",
+            baseUrl: "http://127.0.0.1:8788/v1",
+            models: [{ id: "saved-fallback" }],
+          },
+        },
+      ],
+    });
+    mocks.discoverLocalConnectionModels
+      .mockReset()
+      .mockResolvedValueOnce({
+        baseUrl: "http://localhost:1234/v1",
+        source: "lmstudio",
+        models: [
+          { id: "qwen/qwen3-32b", loaded: true, type: "llm" },
+          { id: "gemma-3", loaded: false, type: "llm" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        baseUrl: "http://127.0.0.1:8788/v1",
+        source: "openai",
+        models: [{ id: "infvr-model-1" }],
+      })
+      .mockResolvedValueOnce({
+        baseUrl: "http://localhost:1234/v1",
+        source: "lmstudio",
+        models: [{ id: "qwen/qwen4-next", loaded: true, type: "llm" }],
+      });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const lmsBinding: AiConnectionBinding = {
+      mode: "shared",
+      method: "api_key",
+      provider: "openai",
+      connectionId: "conn-lmstudio",
+      grantId: "grant-lmstudio",
+    };
+    const infvrBinding: AiConnectionBinding = {
+      mode: "shared",
+      method: "api_key",
+      provider: "openai",
+      connectionId: "conn-infvr",
+      grantId: "grant-infvr",
+    };
+    let piLms: ReturnType<typeof useConnectionModels> | undefined;
+    let hermesInfvr: ReturnType<typeof useConnectionModels> | undefined;
+
+    function Probe() {
+      piLms = useConnectionModels("company-1", lmsBinding, "pi_local");
+      hermesInfvr = useConnectionModels("company-1", infvrBinding, "hermes_local");
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(piLms?.models).toEqual([
+        { id: "paperclip/qwen/qwen3-32b", label: "qwen/qwen3-32b (loaded)" },
+        { id: "paperclip/gemma-3", label: "gemma-3" },
+      ]);
+      expect(hermesInfvr?.models).toEqual([
+        { id: "infvr-model-1", label: "infvr-model-1" },
+        { id: "saved-fallback", label: "saved-fallback" },
+      ]);
+    });
+    expect(piLms?.isLocal).toBe(true);
+    expect(piLms?.loadedModelIds).toEqual(["paperclip/qwen/qwen3-32b"]);
+    expect(hermesInfvr?.connectionName).toBe("InfVR");
+    expect(mocks.discoverLocalConnectionModels).toHaveBeenCalledWith("company-1", "conn-lmstudio", "grant-lmstudio");
+    expect(mocks.discoverLocalConnectionModels).toHaveBeenCalledWith("company-1", "conn-infvr", "grant-infvr");
+
+    await act(async () => {
+      await piLms?.refreshModels?.();
+    });
+
+    await vi.waitFor(() => {
+      expect(piLms?.models).toEqual([
+        { id: "paperclip/qwen/qwen4-next", label: "qwen/qwen4-next (loaded)" },
+      ]);
+    });
+  });
+
+  it("falls back to saved routing.models and exposes error when a local endpoint is offline", async () => {
+    mocks.listConnections.mockReset().mockResolvedValue({
+      currentUserId: "user-1",
+      connections: [
+        {
+          id: "conn-offline",
+          grantId: "grant-offline",
+          companyId: "company-1",
+          name: "InfVR",
+          provider: "openai",
+          method: "api_key",
+          ownership: "shared",
+          isDefault: false,
+          status: "connected",
+          routing: {
+            kind: "local",
+            protocol: "chat",
+            auth: "none",
+            baseUrl: "http://127.0.0.1:8788/v1",
+            models: [{ id: "cached-model" }],
+          },
+        },
+      ],
+    });
+    mocks.discoverLocalConnectionModels.mockReset().mockRejectedValue(
+      new Error("Could not reach a model server at http://127.0.0.1:8788/v1 (InfVR)."),
+    );
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const binding: AiConnectionBinding = {
+      mode: "shared",
+      method: "api_key",
+      provider: "openai",
+      connectionId: "conn-offline",
+      grantId: "grant-offline",
+    };
+    let latest: ReturnType<typeof useConnectionModels> | undefined;
+
+    function Probe() {
+      latest = useConnectionModels("company-1", binding, "pi_local");
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(latest?.error).toBeInstanceOf(Error);
+    });
+    expect(latest?.models).toEqual([{ id: "paperclip/cached-model", label: "cached-model" }]);
+    expect(latest?.refreshModels).toBeTypeOf("function");
   });
 });
 

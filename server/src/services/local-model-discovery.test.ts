@@ -15,6 +15,31 @@ describe("discoverLocalModels", () => {
     expect(fetchImpl).toHaveBeenCalledWith("http://localhost:8080/v1/models", expect.objectContaining({ redirect: "error" }));
   });
 
+  it("lists InfVR OpenAI-compatible models on 127.0.0.1:8788", async () => {
+    const fetchImpl = vi.fn(async (url: string) => url === "http://127.0.0.1:8788/v1/models"
+      ? json({ object: "list", data: [{ id: "infvr/qwen3-32b" }, { id: "infvr/deepseek-r1" }] })
+      : new Response("not found", { status: 404 }));
+    const result = await discoverLocalModels({ baseUrl: "http://127.0.0.1:8788/v1" }, fetchImpl);
+    expect(result).toEqual({
+      baseUrl: "http://127.0.0.1:8788/v1",
+      source: "openai",
+      models: [{ id: "infvr/deepseek-r1" }, { id: "infvr/qwen3-32b" }],
+    });
+  });
+
+  it("suggests /v1 when <baseUrl>/models 404s but <baseUrl>/v1/models succeeds", async () => {
+    const fetchImpl = vi.fn(async (url: string) => url === "http://127.0.0.1:8788/v1/models"
+      ? json({ data: [{ id: "infvr-model" }] })
+      : new Response("not found", { status: 404 }));
+    const result = await discoverLocalModels({ baseUrl: "http://127.0.0.1:8788" }, fetchImpl);
+    expect(result).toEqual({
+      baseUrl: "http://127.0.0.1:8788",
+      suggestedBaseUrl: "http://127.0.0.1:8788/v1",
+      source: "openai",
+      models: [{ id: "infvr-model" }],
+    });
+  });
+
   it("uses LM Studio details: drops embedding models, loaded models first", async () => {
     const fetchImpl = vi.fn(async (url: string) => url.endsWith("/api/v0/models")
       ? json({ data: [
@@ -45,9 +70,10 @@ describe("discoverLocalModels", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("explains an unreachable server, authentication and wrong URLs", async () => {
+  it("explains an unreachable server with preset hints, authentication and wrong URLs", async () => {
     const refused = vi.fn(async () => { throw new TypeError("fetch failed"); });
-    await expect(discoverLocalModels({ baseUrl: "http://localhost:1234/v1" }, refused)).rejects.toThrow(/Could not reach a model server/);
+    await expect(discoverLocalModels({ baseUrl: "http://localhost:1234/v1" }, refused)).rejects.toThrow(/Could not reach a model server.*LM Studio/);
+    await expect(discoverLocalModels({ baseUrl: "http://127.0.0.1:8788/v1" }, refused)).rejects.toThrow(/Could not reach a model server.*InfVR/);
     const auth = vi.fn(async () => new Response("", { status: 401 }));
     await expect(discoverLocalModels({ baseUrl: "http://localhost:1234/v1" }, auth)).rejects.toThrow(/requires authentication/);
     const notFound = vi.fn(async () => new Response("", { status: 404 }));

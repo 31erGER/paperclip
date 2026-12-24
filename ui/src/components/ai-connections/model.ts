@@ -1,5 +1,5 @@
 /** Redacted presentation contracts shared with the production API. */
-import { isAiConnectionCompatible, type AiConnectionMetadata, type AiProvider, type AiAuthMethod, type AiManagedConnectionSummary, type AiConnectionBinding } from "@paperclipai/shared";
+import { formatLocalEndpointHostPort, isAiConnectionCompatible, type AiConnectionMetadata, type AiProvider, type AiAuthMethod, type AiManagedConnectionSummary, type AiConnectionBinding } from "@paperclipai/shared";
 export type { AiProvider, AiAuthMethod, AiConnectionBinding } from "@paperclipai/shared";
 export type AiConnectionStatus = AiManagedConnectionSummary["status"];
 
@@ -30,6 +30,7 @@ export const AI_PROVIDERS: Record<
 export function aiConnectionProviderName(
   connection: Pick<AiConnectionMetadata, "provider" | "routing">,
 ): string {
+  if (connection.routing?.kind === "local") return "Local endpoint"; // fork 31erGER
   if (connection.routing?.kind === "boundless") return "Boundless";
   if (connection.routing?.kind === "bedrock") return "Amazon Bedrock";
   return AI_PROVIDERS[connection.provider].name;
@@ -76,9 +77,13 @@ export function aiMethodLabel(provider: AiProvider, method: AiAuthMethod) {
 
 export function aiConnectionDisplayLabel(connection: AiConnectionSummary) {
   const personal = connection.ownership === "personal";
+  // Fork 31erGER: show host:port for local endpoints instead of a misleading "API key" label.
+  const detail = connection.routing?.kind === "local"
+    ? (formatLocalEndpointHostPort(connection.routing.baseUrl) ?? "Local endpoint")
+    : aiMethodLabel(connection.provider, connection.method);
   return [
     connection.name,
-    aiMethodLabel(connection.provider, connection.method),
+    detail,
     personal ? "Personal" : "Company shared",
     connection.accountLabel || connection.ownerName,
   ].filter(Boolean).join(" · ");
