@@ -943,6 +943,55 @@ describe("RunQueue page", () => {
     expect(mocks.updateIssue).toHaveBeenCalledWith("issue-b1", { parallelizable: true });
   });
 
+  it("unmarks parallelizable by clicking the pill on a running slot", async () => {
+    mocks.issuesGet.mockImplementation(async (issueId: string) => ({
+      id: issueId,
+      companyId: companyAlpha.id,
+      identifier: "ALP-1",
+      title: "Active build task",
+      assigneeAgentId: engAgent.id,
+      parallelizable: true,
+    }));
+    mocks.liveRunsForCompany.mockImplementation(async (companyId: string) =>
+      companyId === companyAlpha.id
+        ? [
+            makeRun({
+              id: "r-active",
+              status: "running",
+              agentId: engAgent.id,
+              agentName: engAgent.name,
+              issueId: "issue-1",
+            }),
+          ]
+        : [],
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <RunQueue />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    const pill = container.querySelector<HTMLButtonElement>(
+      '[data-testid="queue-slot-parallelizable-toggle-r-active"]',
+    );
+    expect(pill).not.toBeNull();
+    expect(pill?.tagName).toBe("BUTTON");
+    expect(pill?.getAttribute("aria-pressed")).toBe("true");
+    expect(pill?.textContent).toContain("Parallelizable");
+    await act(async () => {
+      pill?.click();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(mocks.updateIssue).toHaveBeenCalledWith("issue-1", { parallelizable: false });
+  });
+
   it("indicates paused state, marks parked active slot, and resumes when Play is pressed", async () => {
     mocks.liveRunsForCompany.mockImplementation(async (companyId: string) => {
       if (companyId === companyAlpha.id) {

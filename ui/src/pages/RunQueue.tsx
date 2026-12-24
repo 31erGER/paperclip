@@ -309,6 +309,8 @@ function SlotCard({
   cancellingId,
   onCancel,
   isPausedAtGate,
+  togglingParallelizableId,
+  onToggleParallelizable,
 }: {
   slot: VisualQueueSlot;
   showCompanyBadge: boolean;
@@ -318,6 +320,8 @@ function SlotCard({
   cancellingId: string | null;
   onCancel: (item: QueueRunItem) => void;
   isPausedAtGate: boolean;
+  togglingParallelizableId: string | null;
+  onToggleParallelizable: (item: QueueRunItem) => void;
 }) {
   const isParallel = slot.kind === "parallel";
   const item = slot.item;
@@ -364,6 +368,9 @@ function SlotCard({
       : item.currentStatusMessage?.trim() || "Generating response…";
   const elapsed = formatQueueDuration(item.startedAt ?? item.createdAt, nowMs);
   const isCancelling = cancellingId === item.id;
+  const isTogglingParallelizable = togglingParallelizableId === item.id;
+  // fork 31erGER: the pill itself unmarks a running task — no separate control.
+  const isParallelizableTask = item.location === "task" && Boolean(item.issueId) && item.parallelizable;
 
   return (
     <div
@@ -419,9 +426,18 @@ function SlotCard({
             <span className="truncate text-sm font-semibold text-foreground">
               {item.agentName}
             </span>
-            {item.parallelizable ? (
-              <Badge variant="secondary" className="shrink-0 text-(length:--text-micro)">
-                Parallelizable
+            {isParallelizableTask ? (
+              <Badge asChild variant="secondary" className="shrink-0 cursor-pointer text-(length:--text-micro) hover:bg-secondary/80 disabled:opacity-50">
+                <button
+                  type="button"
+                  onClick={() => onToggleParallelizable(item)}
+                  disabled={isTogglingParallelizable}
+                  aria-pressed
+                  aria-label={`Remove parallelizable from task for ${item.agentName}`}
+                  data-testid={`queue-slot-parallelizable-toggle-${item.id}`}
+                >
+                  {isTogglingParallelizable ? "Updating…" : "Parallelizable"}
+                </button>
               </Badge>
             ) : null}
             <Badge variant="outline" className="shrink-0 text-(length:--text-micro)">
@@ -1901,6 +1917,8 @@ export function RunQueue() {
                 cancellingId={cancellingId}
                 onCancel={(item) => cancelMutation.mutate(item)}
                 isPausedAtGate={Boolean(slot.item && pausedRunIdSet.has(slot.item.id))}
+                togglingParallelizableId={togglingParallelizableId}
+                onToggleParallelizable={(target) => parallelizableMutation.mutate(target)}
               />
             ))}
           </div>
