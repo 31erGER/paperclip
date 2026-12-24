@@ -125,3 +125,25 @@ vaults/
 *.db
 auth.json
 models.json
+
+# Local-only: plans & session dumps (never commit/push/track)
+# Plans are untracked via `git rm --cached -r doc/plans docs/plans` (Step 3);
+# these rules keep them from being re-added on upstream merges.
+doc/plans/
+docs/plans/
+/PLAN.md
+/plan.md
+/PLAN*.md
+/sessions/
+/session*.jsonl
+/session-*.jsonl
+*.session.jsonl
+
+# Local-only fork harness (31erGER): kept on disk locally, not for the public repo
+# NOTE: these 10 files are untracked via `git rm --cached` (Step 3);
+# files stay on disk locally, modifications preserved.
+/README-LOCAL.md
+/AGENTS.fork.md
+/paperclip-local.sh
+/doc/local/
+/scripts/local/
