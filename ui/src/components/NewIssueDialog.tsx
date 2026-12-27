@@ -1838,6 +1838,35 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
                         );
                       }}
                     />
+                    {/* fork 31erGER: Todo/Backlog choice for the new-task overlay (SOF-222). */}
+                    <InlineEntitySelector
+                      value={status}
+                      options={[
+                        { id: "todo", label: "Todo" },
+                        { id: "backlog", label: "Backlog" },
+                      ]}
+                      placeholder="Status"
+                      mobileTitle="Select status"
+                      modal
+                      hideNone
+                      className="h-8 min-w-0 shrink-0 gap-1.5 border-0 bg-transparent px-2 text-xs shadow-none hover:bg-accent focus-visible:bg-accent focus-visible:ring-0"
+                      disabled={submittingRecoveredCreate}
+                      triggerTestId="new-issue-status-selector"
+                      triggerDataSlot="new-issue-compact-control"
+                      contentStyle={entityPickerViewportStyle}
+                      noneLabel="No status"
+                      searchPlaceholder="Search statuses..."
+                      emptyMessage="No statuses found."
+                      onChange={(id) => {
+                        if (id === "todo" || id === "backlog") setStatus(id);
+                      }}
+                      renderTriggerValue={(option) => (
+                        <>
+                          <span className={option ? "truncate" : "truncate text-muted-foreground"}>{option?.label ?? "Status"}</span>
+                          <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                        </>
+                      )}
+                    />
                     {canChooseWorktrees ? (
                       <ComposerWorktreePicker
                         mode={executionWorkspaceMode}
