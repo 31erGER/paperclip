@@ -1552,7 +1552,6 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
                 setAssigneeModelOverride("");
                 setAssigneeThinkingEffort("");
                 setAssigneeChrome(false);
-                if (value && status === "backlog") setStatus("todo");
               }}
               creation={{
                 value: description,
