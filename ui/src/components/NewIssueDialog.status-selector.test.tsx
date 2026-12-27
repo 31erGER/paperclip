@@ -159,12 +159,24 @@ vi.mock("@/components/ui/dialog", () => ({
 // queue is intentionally NOT mocked, so submission flows through
 // issuesApi.create exactly as in production.
 vi.mock("./task-chat/TaskChatComposer", () => ({
-  TaskChatComposer: ({ creation }: { creation?: {
+  // Render creation.details too: that is where NewIssueDialog renders the
+  // assigned-backlog warning note. Expose onPendingAssigneeChange through a
+  // test button so tests exercise the real handler in NewIssueDialog.
+  TaskChatComposer: ({ creation, onPendingAssigneeChange }: { creation?: {
     contextBar?: React.ReactNode;
+    details?: React.ReactNode;
     onSubmit?: (body: string, mode: string, settings: null) => Promise<void>;
-  } }) => (
+  }; onPendingAssigneeChange?: (value: string | null) => void }) => (
     <div>
       {creation?.contextBar}
+      {creation?.details}
+      <button
+        type="button"
+        data-testid="test-set-assignee"
+        onClick={() => onPendingAssigneeChange?.("agent:agent-1")}
+      >
+        Set assignee
+      </button>
       <button
         type="button"
         data-testid="test-submit"
@@ -255,6 +267,14 @@ describe("NewIssueDialog status selector", () => {
     });
   }
 
+  async function setAssignee() {
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="test-set-assignee"]');
+    if (!button) throw new Error("test-set-assignee button not found");
+    await act(async () => {
+      button.click();
+    });
+  }
+
   async function submit() {
     const button = container.querySelector<HTMLButtonElement>('[data-testid="test-submit"]');
     if (!button) throw new Error("test-submit button not found");
@@ -299,6 +319,35 @@ describe("NewIssueDialog status selector", () => {
     expect(state.create).toHaveBeenCalledWith(
       "company-1",
       expect.objectContaining({ status: "backlog" }),
+    );
+  });
+
+  it("keeps Backlog when an assignee is chosen after Backlog, and shows the assigned-backlog warning", async () => {
+    await renderDialog();
+
+    await chooseStatus("Backlog");
+    await vi.waitFor(() => {
+      expect(statusTrigger().textContent).toContain("Backlog");
+    });
+
+    await setAssignee();
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="new-issue-assigned-backlog-note"]')).toBeTruthy();
+      expect(statusTrigger().textContent).toContain("Backlog");
+    });
+    expect(container.querySelector('[data-testid="new-issue-assigned-backlog-note"]')?.textContent).toContain(
+      "Backlog",
+    );
+
+    await submit();
+
+    await vi.waitFor(() => {
+      expect(state.create).toHaveBeenCalled();
+    });
+    expect(state.create).toHaveBeenCalledWith(
+      "company-1",
+      expect.objectContaining({ status: "backlog", assigneeAgentId: "agent-1" }),
     );
   });
 
