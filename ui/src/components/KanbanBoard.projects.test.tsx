@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { Issue } from "@paperclipai/shared";
 import { KanbanBoard } from "./KanbanBoard";
+import { priorityColor } from "../lib/status-colors";
 
 vi.mock("@/lib/router", () => ({
   Link: ({ children, to, disableIssueQuicklook: _q, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { to: string; disableIssueQuicklook?: boolean }) =>
@@ -24,6 +25,11 @@ it("shows the project badge on a card only when Project visibility is on", () =>
   expect(shown).toContain("background-color:royalblue");
   expect(render({ showProjects: false })).not.toContain("Commerce platform");
   expect(render({})).not.toContain("Commerce platform");
+});
+
+it("renders the priority icon on a card when SHOW_TASK_PRIORITY_UI is on", () => {
+  const highPriorityIssue = { ...issue("project-1"), priority: "high" } as Issue;
+  expect(render({ issues: [highPriorityIssue] })).toContain(priorityColor.high);
 });
 
 it("omits the badge for unset or unknown projects", () => {

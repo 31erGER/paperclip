@@ -461,3 +461,43 @@ describe("IssueProperties lazy query gating", () => {
     expect(vi.mocked(issuesApi.list).mock.calls.filter((call) => call[1]?.q === "blocker")).toHaveLength(1);
   });
 });
+
+describe("IssueProperties priority UI (SHOW_TASK_PRIORITY_UI)", () => {
+  it("shows a priority control on a backlog task and saves a single-field priority change", async () => {
+    const onUpdate = vi.fn();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue({ status: "backlog", priority: "high" })} onUpdate={onUpdate} sidePanelContentOnly />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const priorityTrigger = Array.from(container.querySelectorAll("span, div"))
+      .find((el) => el.textContent?.trim() === "Priority")
+      ?.nextElementSibling?.querySelector<HTMLButtonElement>('button[aria-label^="Change priority"]');
+    expect(priorityTrigger).toBeTruthy();
+    expect(priorityTrigger!.getAttribute("aria-label")).toBe("Change priority (current: High)");
+
+    await act(async () => {
+      priorityTrigger!.click();
+    });
+    await flush();
+
+    const criticalOption = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === "Critical" && button.closest("[data-radix-popper-content-wrapper]"));
+    expect(criticalOption).toBeDefined();
+
+    await act(async () => {
+      criticalOption!.click();
+    });
+    await flush();
+
+    // AC-4: single-field PATCH payload — no status bundled, so the task stays in Backlog.
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith({ priority: "critical" });
+  });
+});

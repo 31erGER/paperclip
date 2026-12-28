@@ -104,3 +104,34 @@ it.each([
   expect(titles()).toContain("Later supplied task");
   expect(api.listCompact).not.toHaveBeenCalled();
 });
+
+async function flushPopovers() {
+  for (let i = 0; i < 4; i++) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  }
+}
+
+it("offers Priority in the list Sort and Group menus when SHOW_TASK_PRIORITY_UI is on", async () => {
+  localStorage.setItem("provided-pages:company-1", JSON.stringify({ viewMode: "list", groupBy: "none", nestingEnabled: false }));
+  await render(tasks);
+
+  const sortTrigger = container.querySelector<HTMLButtonElement>('button[title="Sort"]');
+  expect(sortTrigger).not.toBeNull();
+  await act(async () => { sortTrigger!.click(); });
+  await flushPopovers();
+  const sortOptions = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+    .filter((button) => button.closest("[data-radix-popper-content-wrapper]"));
+  expect(sortOptions.map((button) => button.textContent?.trim())).toContain("Priority");
+  const prioritySort = sortOptions.find((button) => button.textContent?.trim() === "Priority")!;
+  await act(async () => { prioritySort.click(); });
+  await flushPopovers();
+  expect(titles()).toHaveLength(3);
+
+  const groupTrigger = container.querySelector<HTMLButtonElement>('button[title="Group"]');
+  expect(groupTrigger).not.toBeNull();
+  await act(async () => { groupTrigger!.click(); });
+  await flushPopovers();
+  const groupOptions = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+    .filter((button) => button.closest("[data-radix-popper-content-wrapper]"));
+  expect(groupOptions.map((button) => button.textContent?.trim())).toContain("Priority");
+});

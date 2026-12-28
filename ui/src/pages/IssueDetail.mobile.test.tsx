@@ -517,6 +517,45 @@ describe("IssueDetail & AgentChat mobile parity", () => {
     expect(JSON.parse(String(patchCall![1]!.body))).toMatchObject({ status: "done" });
   });
 
+  it("shows a header priority control on a backlog task and PATCHes only the priority (AC-4)", async () => {
+    testState.issue = { ...BASE_ISSUE, status: "backlog", priority: "high" };
+    await act(async () => {
+      root.render(
+        <Harness initialEntry="/PAP/issues/PAP-6794">
+          <Routes>
+            <Route path="/:companyPrefix/issues/:issueId" element={<IssueDetail />} />
+          </Routes>
+        </Harness>,
+      );
+    });
+    await flush();
+
+    const priorityTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Change priority (current: High)"]');
+    expect(priorityTrigger).not.toBeNull();
+
+    await act(async () => {
+      priorityTrigger!.click();
+    });
+    await flush();
+    const criticalOption = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === "Critical" && button.closest("[data-radix-popper-content-wrapper]"));
+    expect(criticalOption).toBeDefined();
+
+    await act(async () => {
+      criticalOption!.click();
+    });
+    await flush();
+
+    const patchCall = vi.mocked(globalThis.fetch).mock.calls.find(([input, init]) => {
+      const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      return (init?.method ?? "GET").toUpperCase() === "PATCH"
+        && new URL(rawUrl, "http://localhost").pathname.startsWith("/api/issues/");
+    });
+    expect(patchCall).toBeDefined();
+    // AC-4: single-field payload — no status bundled, so the task stays in Backlog.
+    expect(JSON.parse(String(patchCall![1]!.body))).toEqual({ priority: "critical" });
+  });
+
   it("returns to the inbox without a toast after archiving from task detail", async () => {
     function InboxAfterArchive() {
       const toasts = useToastState();
