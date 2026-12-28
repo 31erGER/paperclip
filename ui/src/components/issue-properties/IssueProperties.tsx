@@ -2,6 +2,7 @@ import { uiStyle } from "@/lib/ui-refresh";
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 import { isLockedIssueStub } from "@/components/LockedIssueChip";
 import { IssuePullRequestLinks } from "../IssuePullRequestLinks";
+import { IssueAssignedBacklogNotice } from "../IssueAssignedBacklogNotice";
 import { useIssueWorkProducts } from "../../hooks/useIssueWorkProducts";
 import { getIssuePullRequests, pullRequestHref, pullRequestIdentity } from "../../lib/issue-pull-requests";
 import { useWorkspaceIsolationControls } from "@/hooks/useWorkspaceIsolationControls";
@@ -2321,6 +2322,7 @@ export function IssueProperties({
 
   const propertiesBody = (
     <div className={cn(streamlinedPropertiesEnabled && "task-detail-properties pl-4")}>
+      <IssueAssignedBacklogNotice issueStatus={issue.status} assigneeAgent={null} variant="parked" />
       <PropertySection
         title={streamlinedPropertiesEnabled ? "Work" : "Triage"}
         first

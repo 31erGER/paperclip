@@ -270,6 +270,7 @@ import { useClassicTaskInterfaceEnabled } from "../hooks/useClassicTaskInterface
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { workModeMetaFor } from "../lib/work-mode-meta";
 import { IssueContinuationHandoff } from "../components/IssueContinuationHandoff";
+import { IssueAssignedBacklogNotice } from "../components/IssueAssignedBacklogNotice";
 import { IssueDocumentsSection } from "../components/IssueDocumentsSection";
 import { IssuePlanDecompositionsSection } from "../components/IssuePlanDecompositionsSection";
 import { isImageAttachment, isVideoAttachment } from "../lib/issue-attachments";
@@ -8231,6 +8232,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           </span>
         ) : null}
         {!streamlinedTaskDetailEnabled ? issueStatusControl : null}
+        <IssueAssignedBacklogNotice issueStatus={issue.status} assigneeAgent={null} variant="parked" />
         {/* PAP-411: priority UI hidden behind SHOW_TASK_PRIORITY_UI. */}
         {SHOW_TASK_PRIORITY_UI && (
           <PriorityIcon
