@@ -578,6 +578,79 @@ describe("IssueDetail & AgentChat mobile parity", () => {
     );
   });
 
+  // SOF-247 Step 4: assert on the PATCH request bodies (AC-1, AC-2, AC-6) —
+  // a backlog edit must carry exactly one field and never a status.
+  const patchBodies = () =>
+    vi.mocked(globalThis.fetch).mock.calls
+      .filter(([input, init]) => {
+        const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        return (init?.method ?? "GET").toUpperCase() === "PATCH"
+          && new URL(rawUrl, "http://localhost").pathname.startsWith("/api/issues/");
+      })
+      .map(([, init]) => JSON.parse(String(init!.body)) as Record<string, unknown>);
+
+  const setTextareaValue = async (textarea: HTMLTextAreaElement, value: string) => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      textarea.focus();
+      setValue.call(textarea, value);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Multiline editors autosave after a 900ms debounce; single-line
+    // editors commit on blur.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)); });
+    await act(async () => { textarea.blur(); });
+    await flush();
+  };
+
+  it("PATCHes only the title when a backlog task's title is edited (AC-1)", async () => {
+    testState.issue = { ...BASE_ISSUE, status: "backlog", title: "Parked title" };
+    await act(async () => {
+      root.render(
+        <Harness initialEntry="/PAP/issues/PAP-6794">
+          <Routes>
+            <Route path="/:companyPrefix/issues/:issueId" element={<IssueDetail />} />
+          </Routes>
+        </Harness>,
+      );
+    });
+    await flush();
+
+    const titleRegion = container.querySelector('[aria-label="Edit task title"]');
+    expect(titleRegion).not.toBeNull();
+    await act(async () => { titleRegion!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await flush();
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit task title"]');
+    expect(textarea).not.toBeNull();
+    await setTextareaValue(textarea!, "Renamed parked title");
+
+    expect(patchBodies()).toEqual([{ title: "Renamed parked title" }]);
+  });
+
+  it("PATCHes only the description from the thread issueBrief bubble on a backlog task (AC-2)", async () => {
+    testState.issue = { ...BASE_ISSUE, status: "backlog", description: "" };
+    await act(async () => {
+      root.render(
+        <Harness initialEntry="/PAP/issues/PAP-6794">
+          <Routes>
+            <Route path="/:companyPrefix/issues/:issueId" element={<IssueDetail />} />
+          </Routes>
+        </Harness>,
+      );
+    });
+    await flush();
+
+    const ghost = container.querySelector<HTMLButtonElement>('[data-testid="task-chat-description-ghost"]');
+    expect(ghost).not.toBeNull();
+    await act(async () => { ghost!.click(); });
+    await flush();
+    const editor = container.querySelector('[data-testid="task-chat-description-editor"] textarea');
+    expect(editor).not.toBeNull();
+    await setTextareaValue(editor as HTMLTextAreaElement, "Parked description written in the thread");
+
+    expect(patchBodies()).toEqual([{ description: "Parked description written in the thread" }]);
+  });
+
   it("returns to the inbox without a toast after archiving from task detail", async () => {
     function InboxAfterArchive() {
       const toasts = useToastState();

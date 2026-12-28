@@ -502,6 +502,81 @@ describe("IssueProperties priority UI (SHOW_TASK_PRIORITY_UI)", () => {
   });
 });
 
+describe("IssueProperties backlog single-field edits (SOF-247: AC-3, AC-5, AC-6)", () => {
+  const pickerTrigger = (label: string) =>
+    Array.from(container.querySelectorAll("span, div"))
+      .find((el) => el.textContent?.trim() === label)
+      ?.nextElementSibling?.querySelector<HTMLButtonElement>("button");
+
+  const popoverOption = (label: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === label && button.closest("[data-radix-popper-content-wrapper]"));
+
+  it("reassigns a backlog task with only the assignee fields (AC-3)", async () => {
+    vi.mocked(agentsApi.list).mockResolvedValue([
+      { id: "agent-1", name: "First Agent", role: "engineer", title: null },
+      { id: "agent-2", name: "Second Agent", role: "engineer", title: null },
+    ] as never);
+    const onUpdate = vi.fn();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue({ status: "backlog", assigneeAgentId: "agent-1", assigneeUserId: null })} onUpdate={onUpdate} sidePanelContentOnly />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const trigger = pickerTrigger("Assignee");
+    expect(trigger).toBeTruthy();
+    await act(async () => { trigger!.click(); });
+    await flush();
+
+    const option = popoverOption("Second Agent");
+    expect(option).toBeDefined();
+    await act(async () => { option!.click(); });
+    await flush();
+
+    // AC-3/AC-6: assignee-only payload — no status bundled, so the task
+    // stays in Backlog and the server's backlog guard suppresses the wake.
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith({ assigneeAgentId: "agent-2", assigneeUserId: null });
+  });
+
+  it("changes the project of a backlog task with only the projectId (AC-5)", async () => {
+    vi.mocked(projectsApi.list).mockResolvedValue([
+      { id: "project-1", name: "Alpha", color: null, icon: null, archivedAt: null },
+    ] as never);
+    const onUpdate = vi.fn();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue({ status: "backlog", projectId: null })} onUpdate={onUpdate} sidePanelContentOnly />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const trigger = pickerTrigger("Project");
+    expect(trigger).toBeTruthy();
+    await act(async () => { trigger!.click(); });
+    await flush();
+
+    const option = popoverOption("Alpha");
+    expect(option).toBeDefined();
+    await act(async () => { option!.click(); });
+    await flush();
+
+    // AC-5/AC-6: single-field payload — no status bundled.
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith({ projectId: "project-1" });
+  });
+});
+
 describe("IssueProperties parked indicator (AC-7)", () => {
   it("shows the shared parked copy above the Work/Triage section on a backlog task with no assignee", async () => {
     await act(async () => {
