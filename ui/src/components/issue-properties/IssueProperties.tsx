@@ -1770,7 +1770,7 @@ export function IssueProperties({
     <button
       key={option.value || "__none__"}
       className={cn(
-        "flex items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 text-left",
+        "flex min-h-(--sz-44px) items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 text-left",
         option.value === selectedAssigneeValue && "bg-accent",
       )}
       onClick={() => {
@@ -2003,7 +2003,7 @@ export function IssueProperties({
             <button
               key={option.id || "__none__"}
               className={cn(
-                "flex items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 whitespace-nowrap",
+                "flex min-h-(--sz-44px) items-center gap-2 w-full px-2 py-1.5 text-xs rounded hover:bg-accent/50 whitespace-nowrap",
                 option.id === (issue.projectId ?? "") && "bg-accent",
               )}
               onClick={() => {

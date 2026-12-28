@@ -37,8 +37,10 @@ export function PropertyPicker({
 }) {
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
   const btnCn = cn(
-    "inline-flex min-h-5 items-center gap-1.5 cursor-pointer hover:bg-accent/50 rounded px-1 -mx-1 py-0.5 transition-colors min-w-0 max-w-full text-left",
-    streamlinedUiEnabled && "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+    "inline-flex items-center gap-1.5 cursor-pointer hover:bg-accent/50 rounded px-1 -mx-1 py-0.5 transition-colors min-w-0 max-w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+    // Inline hosts (mobile Properties sheet) need >=44px touch targets (AC-9);
+    // desktop popover triggers stay compact. Focus ring is unconditional (AC-10).
+    inline ? "min-h-(--sz-44px)" : "min-h-5",
     triggerClassName,
   );
 
