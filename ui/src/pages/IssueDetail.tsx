@@ -7970,6 +7970,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             onEditingChange={handleLoadingTitleEditingChange}
             draftKey={`issue:${issue.id}:title`}
             readCurrentValue={() => readCurrentIssueText(issue, "title")}
+            ariaLabel="Edit task title"
             as="h2"
             className="text-xl font-semibold leading-normal"
           />
@@ -8188,6 +8189,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
               onSave={(title) => updateIssue.mutateAsync({ title })}
               draftKey={`issue:${issue.id}:title`}
               readCurrentValue={() => readCurrentIssueText(issue, "title")}
+              ariaLabel="Edit task title"
               as="h2"
               className={cn(
                 "min-w-0",
@@ -8634,6 +8636,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           onSave={(title) => updateIssue.mutateAsync({ title })}
           draftKey={`issue:${issue.id}:title`}
           readCurrentValue={() => readCurrentIssueText(issue, "title")}
+          ariaLabel="Edit task title"
           as="h2"
           className={
             taskChatShellEnabled
@@ -8665,6 +8668,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             onSave={(description) => updateIssue.mutateAsync({ description })}
             draftKey={`issue:${issue.id}:description`}
             readCurrentValue={() => readCurrentIssueText(issue, "description")}
+            ariaLabel="Edit task description"
             as="p"
             className="text-sm leading-7 text-foreground"
             placeholder="Add a description..."

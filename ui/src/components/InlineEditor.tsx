@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useId } from "react";
+import { Pencil } from "lucide-react";
 import { ANALYTICS_MASK_CLASS, ANALYTICS_WORK_CONTENT_CLASS } from "@/lib/analytics/privacy";
 import { cn } from "../lib/utils";
 import { MarkdownBody, type MarkdownExternalReferenceMap } from "./MarkdownBody";
@@ -19,6 +20,8 @@ interface InlineEditorProps {
   as?: "h1" | "h2" | "p" | "span";
   className?: string;
   placeholder?: string;
+  /** Accessible name for the editable region (e.g. "Edit task title"). Defaults to `placeholder`. */
+  ariaLabel?: string;
   multiline?: boolean;
   /** Keep a short heading's editor as wide as its live text, preserving adjacent controls. */
   fitContent?: boolean;
@@ -55,6 +58,26 @@ const pad = "px-1 -mx-1";
 const markdownPad = "px-1";
 const AUTOSAVE_DEBOUNCE_MS = 900;
 
+/**
+ * Pencil + "Edit" hint shown only on hover or keyboard focus-visible of the
+ * display region (`group-hover` / `group-focus-visible`). Deliberately not a
+ * button: the region itself is the control, so no persistent button row.
+ */
+function EditHint({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none inline-flex shrink-0 items-center gap-1 text-(length:--text-micro) font-normal text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100",
+        className,
+      )}
+    >
+      <Pencil className="size-3.5" aria-hidden />
+      Edit
+    </span>
+  );
+}
+
 export function queueContainedBlurCommit(container: HTMLDivElement, onCommit: () => void) {
   let frameId = requestAnimationFrame(() => {
     frameId = requestAnimationFrame(() => {
@@ -86,6 +109,7 @@ function OwnedInlineEditor({
   as: Tag = "span",
   className,
   placeholder = "Click to edit...",
+  ariaLabel,
   multiline = false,
   fitContent = false,
   nullable = false,
@@ -101,6 +125,7 @@ function OwnedInlineEditor({
   draftOwner,
   replayContent,
 }: InlineEditorProps & { draftOwner: string | undefined }) {
+  const editLabel = ariaLabel ?? placeholder;
   const [editing, setEditing] = useState(false);
   const editingChangeCallback = useRef(onEditingChange);
   editingChangeCallback.current = onEditingChange;
@@ -421,7 +446,7 @@ function OwnedInlineEditor({
       };
       return (
         <div
-          className={cn(markdownPad, "rounded transition-colors hover:bg-accent/20")}
+          className={cn(markdownPad, "group rounded transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
           onClick={(event) => {
             if (event.defaultPrevented) return;
             const target = event.target as HTMLElement | null;
@@ -438,7 +463,7 @@ function OwnedInlineEditor({
           }}
           role="textbox"
           aria-multiline="true"
-          aria-label={placeholder}
+          aria-label={editLabel}
           tabIndex={0}
         >
           {foldable ? (
@@ -460,6 +485,7 @@ function OwnedInlineEditor({
               {previewValue}
             </MarkdownBody>
           )}
+          <EditHint className="mt-1" />
         </div>
       );
     }
@@ -529,7 +555,7 @@ function OwnedInlineEditor({
         aria-invalid={autosaveState === "error" || undefined}
         aria-description={autosaveState === "error" ? autosave.label ?? undefined : undefined}
         rows={1}
-        aria-label={placeholder}
+        aria-label={editLabel}
         onChange={(e) => {
           changeDraft(e.target.value);
           autoSize(e.target);
@@ -539,7 +565,7 @@ function OwnedInlineEditor({
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "w-full bg-transparent rounded outline-none resize-none overflow-hidden",
+          "w-full bg-transparent rounded outline-none resize-none overflow-hidden focus-visible:ring-2 focus-visible:ring-ring",
           pad,
           className
         )}
@@ -568,15 +594,23 @@ function OwnedInlineEditor({
     <>
     <DisplayTag
       className={cn(
-        "cursor-pointer rounded hover:bg-accent/50 transition-colors overflow-hidden",
+        "group cursor-pointer rounded hover:bg-accent/50 transition-colors overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         pad,
         !value && "text-muted-foreground italic",
         singleLineReplayClass,
         className,
       )}
+      tabIndex={0}
+      aria-label={editLabel}
       onClick={() => setEditing(true)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        setEditing(true);
+      }}
     >
       {value || placeholder}
+      <EditHint className="ml-2 align-middle" />
     </DisplayTag>
     {autosaveState === "stalled" ? <button type="button" className="text-xs text-foreground underline" onClick={autosave.resendNow}>Retry saving</button> : null}
     </>

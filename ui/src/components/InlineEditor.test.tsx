@@ -69,7 +69,8 @@ describe("InlineEditor restoring a draft after a reload", () => {
     expect(onSave).not.toHaveBeenCalled();
     expect(textarea()).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
-    expect(container.textContent).toBe("My title");
+    // The display region now also renders the hover/focus Edit hint.
+    expect(container.textContent).toContain("My title");
   });
 
   it("saves a draft the server never received, then closes", async () => {
@@ -92,7 +93,7 @@ describe("InlineEditor restoring a draft after a reload", () => {
     await act(async () => {
       textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(container.textContent).toBe("Their title");
+    expect(container.textContent).toContain("Their title");
   });
 
   it("keeps an offline draft open until it can be saved", async () => {
@@ -145,11 +146,15 @@ describe("InlineEditor edit affordances (SOF-246)", () => {
     vi.useRealTimers();
   });
 
-  const render = (props: ComponentProps<typeof InlineEditor>) => act(() => {
+  type AffordanceProps = Omit<ComponentProps<typeof InlineEditor>, "onSave"> & {
+    onSave?: ComponentProps<typeof InlineEditor>["onSave"];
+  };
+  const render = (props: AffordanceProps) => act(() => {
+    const { onSave, ...rest } = props;
     root.render(
       <ThemeProvider>
         <ConnectivityProvider store={store}>
-          <InlineEditor onSave={vi.fn(async () => {})} {...props} />
+          <InlineEditor onSave={onSave ?? vi.fn(async () => {})} {...rest} />
         </ConnectivityProvider>
       </ThemeProvider>,
     );
