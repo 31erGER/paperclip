@@ -3,7 +3,7 @@ import { requiresExecutionReconciliation } from "@paperclipai/shared";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ExternalObjectSummary, Issue, IssueRecoveryAction } from "@paperclipai/shared";
 import { Link } from "@/lib/router";
-import { Archive, ArchiveRestore, Flag, CircleAlert } from "lucide-react";
+import { Archive, ArchiveRestore, Flag, CircleAlert, Pencil } from "lucide-react";
 import {
   createIssueDetailPath,
   rememberIssueDetailLocationState,
@@ -84,6 +84,8 @@ export interface IssueRowProps {
   onArchive?: () => void;
   archiveDisabled?: boolean;
   archiveAction?: IssueRowArchiveAction;
+  /** Open the explicit Edit surface for this row (SOF-249). */
+  onEdit?: () => void;
   className?: string;
   /** Pointer entered the row (used by list keyboard nav to track hover). */
   onMouseEnter?: () => void;
@@ -149,6 +151,44 @@ export function InboxArchiveButton({
   );
 }
 
+/**
+ * Explicit, always-visible Edit action rendered next to the archive
+ * control (SOF-249). Unlike the hover-revealed archive button it stays
+ * visible so the edit affordance is discoverable without hovering.
+ */
+export function IssueRowEditButton({
+  identifier,
+  onEdit,
+}: {
+  identifier: string;
+  onEdit: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-slot="icon-button"
+      data-task-edit=""
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onEdit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        onEdit();
+      }}
+      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label={`Edit ${identifier}`}
+      title={`Edit ${identifier}`}
+    >
+      <Pencil className="size-3.5" aria-hidden />
+      Edit
+    </button>
+  );
+}
+
 export function IssueRow({
   issue,
   issueLinkState,
@@ -183,6 +223,7 @@ export function IssueRow({
   onArchive,
   archiveDisabled,
   archiveAction,
+  onEdit,
   className,
   onMouseEnter,
   treeGuides = 0,
@@ -264,6 +305,11 @@ export function IssueRow({
       onArchive={archiveAction.onClick}
     />
   ) : null;
+  // SOF-249: the Edit action sits next to whichever archive control this
+  // row renders — the personal (icon-only) one when archiveAction is set,
+  // otherwise the trailing archive button. Exactly one placement per row.
+  const editControl = onEdit ? <IssueRowEditButton identifier={identifier} onEdit={onEdit} /> : null;
+  const editBesidePersonalArchive = Boolean(archiveAction) && editControl;
 
   if (presentation === "task") {
     const refreshed = appearance === "refreshed";
@@ -440,6 +486,7 @@ export function IssueRow({
               <>
                 <TaskRowColumnCells identifier={identifier} values={columnValues} />
                 {actions ? <span data-slot="task-row-actions" className="flex shrink-0 items-center gap-1">{actions}</span> : null}
+                {editBesidePersonalArchive ? null : editControl}
                 {onArchive ? <InboxArchiveButton onArchive={onArchive} disabled={archiveDisabled} compact /> : null}
               </>
             ) : (
@@ -452,6 +499,7 @@ export function IssueRow({
                 {metadata ? <span data-slot="task-row-metadata" data-marquee-cell={refreshed ? "metadata" : undefined} className="min-w-0">{refreshed ? <CellMarquee cell="metadata">{metadata}</CellMarquee> : metadata}</span> : null}
                 {desktopTrailing}
                 {actions ? <span data-slot="task-row-actions" className="flex shrink-0 items-center gap-1">{actions}</span> : null}
+                {editBesidePersonalArchive ? null : editControl}
                 {onArchive ? <InboxArchiveButton onArchive={onArchive} disabled={archiveDisabled} compact /> : null}
                 {showIdentifier ? (
                   <span data-slot="task-row-identifier" data-marquee-cell={refreshed ? "identifier" : undefined} className="w-20 shrink-0 text-right font-mono text-xs text-muted-foreground">
@@ -469,8 +517,12 @@ export function IssueRow({
           {personalArchiveControl ? (
             <span
               role={refreshed && columnValues ? "cell" : undefined}
-              className={refreshed && columnValues ? "absolute end-2 top-1/2 -translate-y-1/2" : "shrink-0 self-center"}
+              className={cn(
+                refreshed && columnValues ? "absolute end-2 top-1/2 -translate-y-1/2" : "shrink-0 self-center",
+                editControl && "inline-flex items-center gap-1",
+              )}
             >
+              {editControl}
               {personalArchiveControl}
             </span>
           ) : null}
@@ -610,8 +662,9 @@ export function IssueRow({
           ) : null}
         </span>
       </span>
-      {(onArchive || desktopTrailing || trailingMeta || externalObjectSummary) ? (
+      {(onArchive || desktopTrailing || trailingMeta || externalObjectSummary || editControl) ? (
         <span className="ml-auto hidden shrink-0 items-center gap-2 sm:order-3 sm:flex sm:gap-3">
+          {editBesidePersonalArchive ? null : editControl}
           {onArchive ? (
             <InboxArchiveButton onArchive={onArchive} disabled={archiveDisabled} />
           ) : null}
@@ -624,7 +677,12 @@ export function IssueRow({
           ) : null}
         </span>
       ) : null}
-      {personalArchiveControl ? <span className="shrink-0 self-center sm:order-4">{personalArchiveControl}</span> : null}
+      {personalArchiveControl ? (
+        <span className={cn("shrink-0 self-center sm:order-4", editControl && "inline-flex items-center gap-1")}>
+          {editControl}
+          {personalArchiveControl}
+        </span>
+      ) : null}
       {showUnreadDot ? (
         // Inbox rows reserve a mobile gutter on both read and unread rows. The
         // full control stays inside overflow-clipping row containers while its

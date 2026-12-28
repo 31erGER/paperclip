@@ -83,6 +83,7 @@ import { Identity } from "./Identity";
 import { IssueGroupHeader } from "./IssueGroupHeader";
 import { IssueFiltersPopover } from "./IssueFiltersPopover";
 import { IssueRow, type IssueRowPresentation, type IssueRowArchiveAction } from "./IssueRow";
+import { EditIssueDialog } from "./EditIssueDialog";
 import { CollectionToolbar, type CollectionToolbarProps } from "./CollectionToolbar";
 import { IssuesList as LegacyIssuesList } from "./LegacyIssuesList";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
@@ -878,6 +879,7 @@ function StreamlinedIssuesList({
     setViewState((previous) => previous.showAgentCreatedTasks === showAgentCreatedTasks
       ? previous : { ...previous, showAgentCreatedTasks });
   }, [enableAgentCreatedVisibilityFilter, showAgentCreatedTasks]);
+  const [editingIssue, setEditingIssue] = useState<Issue | null>(null);
   const [assigneePickerIssueId, setAssigneePickerIssueId] = useState<string | null>(null);
   const [assigneeSearch, setAssigneeSearch] = useState("");
   const [issueSearch, setIssueSearch] = useState(initialSearch ?? "");
@@ -2397,6 +2399,7 @@ function StreamlinedIssuesList({
                     >
                       <IssueRow
                         issue={issue}
+                        onEdit={() => setEditingIssue(issue)}
                         archiveAction={getArchiveAction?.(issue)}
                         presentation={rowPresentation}
                         stableLayout={enableAgentCreatedVisibilityFilter}
@@ -2735,6 +2738,16 @@ function StreamlinedIssuesList({
         </div>
       ))}
       {viewState.viewMode === "board" && (hasMoreIssues || isLoadingMoreIssues || loadMoreIssuesError) ? pagination : null}
+      {editingIssue ? (
+        <EditIssueDialog
+          issue={editingIssue}
+          agents={agents}
+          projects={projects}
+          open
+          onOpenChange={(open) => { if (!open) setEditingIssue(null); }}
+          onUpdate={onUpdateIssue}
+        />
+      ) : null}
     </div>
   );
 }

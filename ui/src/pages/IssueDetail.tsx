@@ -423,11 +423,13 @@ import {
   MoreHorizontal,
   MoreVertical,
   Paperclip,
+  Pencil,
   Plus,
   Repeat,
   SlidersHorizontal,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { EditIssueDialog } from "@/components/EditIssueDialog";
 import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
@@ -3434,6 +3436,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   const { pushToast } = useToastActions();
   const { isMobile } = useSidebar();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [editIssueOpen, setEditIssueOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [mobilePropsOpen, setMobilePropsOpen] = useState(false);
   const [artifactsOpenRequest, setArtifactsOpenRequest] = useState<{
@@ -8465,7 +8468,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         <div
           data-slot="task-title-actions"
           className={cn(
-            "flex shrink-0 items-center gap-0.5",
+            // SOF-249: when this cluster is absolutely positioned over the
+            // title row, its box must not swallow clicks aimed at the title
+            // (the InlineEditor's click-to-edit). Interactive children opt
+            // back in with pointer-events-auto.
+            "pointer-events-none flex shrink-0 items-center gap-0.5",
             streamlinedTaskDetailEnabled
               ? "absolute right-0 top-0 h-7"
               : isMobile && isFromInbox
@@ -8477,7 +8484,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             <Button
               variant="ghost"
               size="icon-xs"
-              className="md:hidden shrink-0"
+              className="pointer-events-auto md:hidden shrink-0"
               onClick={() => setMobilePropsOpen(true)}
               aria-label="Properties"
               title="Properties"
@@ -8485,6 +8492,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
               <SlidersHorizontal className="h-4 w-4" />
             </Button>
           ) : null}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="pointer-events-auto shrink-0"
+            onClick={() => setEditIssueOpen(true)}
+            aria-label="Edit task"
+            title="Edit task"
+          >
+            <Pencil className="h-4 w-4" />
+          </Button>
           <IssuePrivacyActions
                 issue={issue}
                 companyId={issue.companyId}
@@ -8498,7 +8515,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  className="shrink-0"
+                  className="pointer-events-auto shrink-0"
                   aria-label="More task actions"
                   title="More task actions"
                   onKeyDown={(event) => {
@@ -8512,6 +8529,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-52 p-1" align="end">
+                <button
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-accent/50"
+                  onClick={() => {
+                    setEditIssueOpen(true);
+                    setMoreOpen(false);
+                  }}
+                >
+                  <Pencil className="h-3 w-3" />
+                  Edit task
+                </button>
                 {taskChatShellEnabled && !historyExpanded ? (
                   <button
                     className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-accent/50"
@@ -9781,6 +9808,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             />
           ) : null}
           <ScrollToBottom />
+          <EditIssueDialog
+            issue={issue}
+            agents={agents}
+            projects={projects}
+            open={editIssueOpen}
+            onOpenChange={setEditIssueOpen}
+            onUpdate={(_id, data) => updateIssue.mutate(data)}
+          />
         </div>
       </IssueGalleryContext.Provider></TextAttachmentContext.Provider></TaskPanelPeekContext.Provider>
       </AgentChatReadProvider>
