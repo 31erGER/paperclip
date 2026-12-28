@@ -556,6 +556,28 @@ describe("IssueDetail & AgentChat mobile parity", () => {
     expect(JSON.parse(String(patchCall![1]!.body))).toEqual({ priority: "critical" });
   });
 
+  it("shows the parked indicator beside the header status control on a backlog task with no assignee (AC-7)", async () => {
+    testState.issue = { ...BASE_ISSUE, status: "backlog", assigneeAgentId: null, assigneeUserId: null };
+    await act(async () => {
+      root.render(
+        <Harness initialEntry="/PAP/issues/PAP-6794">
+          <Routes>
+            <Route path="/:companyPrefix/issues/:issueId" element={<IssueDetail />} />
+          </Routes>
+        </Harness>,
+      );
+    });
+    await flush();
+
+    const header = container.querySelector('[data-testid="issue-detail-header"]');
+    expect(header).not.toBeNull();
+    const notice = header!.querySelector('[data-testid="issue-assigned-backlog-notice"]');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain(
+      "Parked in Backlog — edits save here and nobody is woken. Only changing the status starts work.",
+    );
+  });
+
   it("returns to the inbox without a toast after archiving from task detail", async () => {
     function InboxAfterArchive() {
       const toasts = useToastState();

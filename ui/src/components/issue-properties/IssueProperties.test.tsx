@@ -501,3 +501,47 @@ describe("IssueProperties priority UI (SHOW_TASK_PRIORITY_UI)", () => {
     expect(onUpdate).toHaveBeenCalledWith({ priority: "critical" });
   });
 });
+
+describe("IssueProperties parked indicator (AC-7)", () => {
+  it("shows the shared parked copy above the Work/Triage section on a backlog task with no assignee", async () => {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties
+              issue={makeIssue({ status: "backlog", assigneeAgentId: null, assigneeUserId: null })}
+              onUpdate={vi.fn()}
+              sidePanelContentOnly
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const notice = container.querySelector('[data-testid="issue-assigned-backlog-notice"]');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain(
+      "Parked in Backlog — edits save here and nobody is woken. Only changing the status starts work.",
+    );
+    // Above the first property section: the notice precedes the Status row.
+    const statusRow = Array.from(container.querySelectorAll("span, div"))
+      .find((el) => el.textContent?.trim() === "Status");
+    expect(statusRow).toBeTruthy();
+    expect(notice!.compareDocumentPosition(statusRow!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("hides the parked indicator on a non-backlog task", async () => {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue({ status: "todo" })} onUpdate={vi.fn()} sidePanelContentOnly />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="issue-assigned-backlog-notice"]')).toBeNull();
+  });
+});
