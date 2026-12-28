@@ -627,6 +627,77 @@ describe("IssueDetail & AgentChat mobile parity", () => {
     expect(patchBodies()).toEqual([{ title: "Renamed parked title" }]);
   });
 
+  // SOF-249 req 1: the desktop (streamlined) header title must open the
+  // editor on click — the mobile-only coverage above does not prove the
+  // desktop header row, whose actions overlay is absolutely positioned.
+  it("opens the title editor when the desktop header title is clicked", async () => {
+    testState.isMobile = false;
+    testState.issue = { ...BASE_ISSUE, status: "backlog", title: "Desktop parked title" };
+    await act(async () => {
+      root.render(
+        <Harness initialEntry="/PAP/issues/PAP-6794">
+          <Routes>
+            <Route path="/:companyPrefix/issues/:issueId" element={<IssueDetail />} />
+          </Routes>
+        </Harness>,
+      );
+    });
+    await flush();
+
+    const titleRegion = container.querySelector('[aria-label="Edit task title"]');
+    expect(titleRegion).not.toBeNull();
+    await act(async () => { titleRegion!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await flush();
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit task title"]');
+    expect(textarea).not.toBeNull();
+    expect(textarea!.value).toBe("Desktop parked title");
+  });
+
+  // SOF-249 req 3: the top-right options expose an explicit Edit entry that
+  // opens the same edit surface, and a Backlog edit through it stays
+  // single-field (no status, no wake).
+  it("opens the edit surface from the top-right options and PATCHes only the title on a backlog task", async () => {
+    testState.issue = { ...BASE_ISSUE, status: "backlog", title: "Parked via options" };
+    await act(async () => {
+      root.render(
+        <Harness initialEntry="/PAP/issues/PAP-6794">
+          <Routes>
+            <Route path="/:companyPrefix/issues/:issueId" element={<IssueDetail />} />
+          </Routes>
+        </Harness>,
+      );
+    });
+    await flush();
+
+    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More task actions"]');
+    expect(moreButton).not.toBeNull();
+    await act(async () => { moreButton!.click(); });
+    await flush();
+    const editEntry = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === "Edit task");
+    expect(editEntry).toBeDefined();
+    await act(async () => { editEntry!.click(); });
+    await flush();
+
+    const titleField = document.querySelector<HTMLInputElement>('[aria-label="Title"]')
+      ?? document.querySelector<HTMLInputElement>("#edit-issue-title");
+    expect(titleField).not.toBeNull();
+    expect(titleField!.value).toBe("Parked via options");
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(titleField, "Parked via options, renamed");
+      titleField!.dispatchEvent(new Event("input", { bubbles: true }));
+      titleField!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const save = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === "Save changes");
+    expect(save).toBeDefined();
+    await act(async () => { save!.click(); });
+    await flush();
+
+    expect(patchBodies()).toEqual([{ title: "Parked via options, renamed" }]);
+  });
+
   it("PATCHes only the description from the thread issueBrief bubble on a backlog task (AC-2)", async () => {
     testState.issue = { ...BASE_ISSUE, status: "backlog", description: "" };
     await act(async () => {
