@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { isAcknowledgedNativeStop } from "../services/acknowledged-native-stop.js";
+import { enqueueFastResponse } from "../services/fast-responses.js";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../services/claude-code-version-failure.js", async (importOriginal) => ({
@@ -149,7 +150,9 @@ const createServicesMock = vi.hoisted(() => () => ({
   issueService: () => mockIssueService,
   issueThreadInteractionService: () => mockIssueThreadInteractionService,
   logActivity: vi.fn(async () => undefined),
-  projectService: () => ({}),
+  projectService: () => ({
+    getById: vi.fn(async (id: string) => ({ id, companyId: "company-1" })),
+  }),
   questionResponseDeliveryService: () => ({
     deliver: vi.fn(async () => undefined),
   }),
@@ -974,6 +977,151 @@ describe("issue update comment wakeups", () => {
         }),
       }),
     );
+  });
+
+  // SOF-239 Step 4: the no-wake safety core. Plain field edits on a backlog
+  // task must send no status, keep the task parked, enqueue no wakeup and
+  // create no fast-response receipt. Comments remain the one exception.
+  describe("backlog plain edits never wake (SOF-239 Step 4)", () => {
+    const settleWakeups = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    };
+
+    it.each([
+      ["title", { title: "Renamed parked task" }],
+      ["description", { description: "Rewritten parked description" }],
+      ["projectId", { projectId: "11111111-1111-4111-8111-111111111112" }],
+      ["priority", { priority: "critical" }],
+    ] as const)(
+      "keeps a backlog task parked and wakes nobody on a %s-only PATCH",
+      async (_field, body) => {
+        const existing = makeIssue({
+          status: "backlog",
+          assigneeAgentId: ASSIGNEE_AGENT_ID,
+          assigneeUserId: null,
+        });
+        mockIssueService.getById.mockResolvedValue(existing);
+        mockIssueService.update.mockResolvedValue({ ...existing, ...body });
+
+        const res = await request(await createApp())
+          .patch(`/api/issues/${existing.id}`)
+          .send(body);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ status: "backlog" });
+        const updateArg = mockIssueService.update.mock.calls[0]?.[1] as Record<string, unknown>;
+        expect(updateArg).toMatchObject(body);
+        // AC-6: the edit payload carries no status, so nothing can promote.
+        expect(updateArg.status).toBeUndefined();
+        await settleWakeups();
+        expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+        expect(enqueueFastResponse).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not wake the new assignee when a backlog task is reassigned (AC-3)", async () => {
+      const existing = makeIssue({
+        status: "backlog",
+        assigneeAgentId: null,
+        assigneeUserId: null,
+      });
+      const updated = makeIssue({
+        status: "backlog",
+        assigneeAgentId: ASSIGNEE_AGENT_ID,
+        assigneeUserId: null,
+      });
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.update.mockResolvedValue(updated);
+
+      // Assigning an agent to a backlog task records a completed
+      // issue_human_assignment receipt inside a transaction; the default
+      // harness tx stub has no insert, so supply one.
+      const transaction = async (callback: (tx: Record<string, unknown>) => Promise<unknown>) =>
+        callback({
+          select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve([{ id: existing.id }]), { for: async () => [{ id: existing.id }] }) }) }),
+          insert: () => ({ values: async () => undefined }),
+        } as never);
+      const res = await request(await createApp(transaction))
+        .patch(`/api/issues/${existing.id}`)
+        .send({ assigneeAgentId: ASSIGNEE_AGENT_ID });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        status: "backlog",
+        assigneeAgentId: ASSIGNEE_AGENT_ID,
+      });
+      const updateArg = mockIssueService.update.mock.calls[0]?.[1] as Record<string, unknown>;
+      expect(updateArg.status).toBeUndefined();
+      await settleWakeups();
+      expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+      expect(enqueueFastResponse).not.toHaveBeenCalled();
+    });
+
+    it("still wakes the assignee when a todo task is reassigned (AC-3 regression guard)", async () => {
+      const existing = makeIssue({
+        status: "todo",
+        assigneeAgentId: null,
+        assigneeUserId: null,
+      });
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.update.mockResolvedValue(makeIssue({
+        status: "todo",
+        assigneeAgentId: ASSIGNEE_AGENT_ID,
+        assigneeUserId: null,
+      }));
+
+      const res = await request(await createApp())
+        .patch(`/api/issues/${existing.id}`)
+        .send({ assigneeAgentId: ASSIGNEE_AGENT_ID });
+
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(1));
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(
+        ASSIGNEE_AGENT_ID,
+        expect.objectContaining({
+          source: "assignment",
+          reason: "issue_assigned",
+          payload: expect.objectContaining({ issueId: existing.id, mutation: "update" }),
+        }),
+      );
+    });
+
+    it("still notifies the assignee when a comment is posted on a backlog task (AC-11)", async () => {
+      const existing = makeIssue({
+        status: "backlog",
+        assigneeAgentId: ASSIGNEE_AGENT_ID,
+        assigneeUserId: null,
+      });
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.update.mockResolvedValue({ ...existing });
+      mockIssueService.addComment.mockResolvedValue({
+        id: "comment-backlog",
+        issueId: existing.id,
+        companyId: existing.companyId,
+        body: "question while parked",
+      });
+
+      const res = await request(await createApp())
+        .patch(`/api/issues/${existing.id}`)
+        .send({ comment: "question while parked" });
+
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(1));
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(
+        ASSIGNEE_AGENT_ID,
+        expect.objectContaining({
+          source: "automation",
+          reason: "issue_commented",
+          payload: expect.objectContaining({
+            issueId: existing.id,
+            commentId: "comment-backlog",
+            mutation: "comment",
+          }),
+        }),
+      );
+      // Comments notify but never create a fast-response receipt on backlog.
+      expect(enqueueFastResponse).not.toHaveBeenCalled();
+    });
   });
 
 });

@@ -47,6 +47,18 @@ describe("shouldWakeAssigneeForIssueComment", () => {
     ).toBe(false);
   });
 
+  it("wakes on a backlog issue: comments are the one exception to the parked rule (AC-11)", () => {
+    expect(
+      shouldWakeAssigneeForIssueComment({
+        selfComment: false,
+        resumeRequested: false,
+        issueAtCommentStart: {},
+        reopened: false,
+        currentStatus: "backlog",
+      }),
+    ).toBe(true);
+  });
+
   it("does not wake a closed issue unless the comment reopened it", () => {
     const base = {
       selfComment: false,
