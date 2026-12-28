@@ -194,6 +194,27 @@ describe("InlineEditor edit affordances (SOF-246)", () => {
     expect(container.querySelector("textarea")).not.toBeNull();
   });
 
+  it("opens the title editor from the keyboard (Space) on the display region (AC-10)", () => {
+    render({ value: "Ship it", as: "h2", ariaLabel: "Edit task title" });
+    const display = container.querySelector('[aria-label="Edit task title"]')!;
+    act(() => {
+      display.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    });
+    expect(container.querySelector("textarea")).not.toBeNull();
+  });
+
+  it("opens the description editor from the keyboard (Space) on the display region (AC-10)", () => {
+    render({ value: "Do the thing", as: "p", multiline: true, placeholder: "Add a description...", ariaLabel: "Edit task description" });
+    const display = container.querySelector('[aria-label="Edit task description"]')!;
+    act(() => {
+      display.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    });
+    // The display region is replaced by the editor surface (rich editor, not
+    // necessarily a textarea in jsdom).
+    expect(container.querySelector('[role="textbox"][aria-label="Edit task description"]')).toBeNull();
+    expect(container.querySelector("textarea, [contenteditable]")).not.toBeNull();
+  });
+
   it("labels the multiline description region and reveals the Edit hint on hover / focus-visible", () => {
     render({ value: "Do the thing", as: "p", multiline: true, placeholder: "Add a description...", ariaLabel: "Edit task description" });
     const display = container.querySelector('[aria-label="Edit task description"]');

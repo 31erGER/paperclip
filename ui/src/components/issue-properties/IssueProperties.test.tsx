@@ -620,3 +620,72 @@ describe("IssueProperties parked indicator (AC-7)", () => {
     expect(container.querySelector('[data-testid="issue-assigned-backlog-notice"]')).toBeNull();
   });
 });
+
+describe("IssueProperties mobile inline sheet parity (SOF-248: AC-9, AC-10)", () => {
+  const rowTrigger = (label: string) =>
+    Array.from(container.querySelectorAll("span, div"))
+      .find((el) => el.textContent?.trim() === label)
+      ?.nextElementSibling?.querySelector<HTMLButtonElement>("button");
+
+  const expectTouchTargetWithRing = (el: HTMLButtonElement | undefined | null) => {
+    expect(el).toBeTruthy();
+    expect(el!.classList.contains("min-h-(--sz-44px)")).toBe(true);
+    expect(el!.classList.contains("focus-visible:outline-none")).toBe(true);
+    expect(el!.classList.contains("focus-visible:ring-2")).toBe(true);
+    expect(el!.classList.contains("focus-visible:ring-ring")).toBe(true);
+  };
+
+  it("exposes assignee, project, and priority in the inline (390px sheet) surface with >=44px, ringed triggers (AC-9, AC-10)", async () => {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue({ status: "backlog" })} onUpdate={vi.fn()} sidePanelContentOnly inline />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    // All three controls are reachable in the inline sheet, not popover-only.
+    expectTouchTargetWithRing(rowTrigger("Assignee"));
+    expectTouchTargetWithRing(rowTrigger("Project"));
+    expectTouchTargetWithRing(container.querySelector<HTMLButtonElement>('button[aria-label^="Change priority"]'));
+    expectTouchTargetWithRing(container.querySelector<HTMLButtonElement>('button[aria-label^="Change status"]'));
+  });
+
+  it("changes assignee from the inline sheet with only the assignee fields — no status, so Backlog sticks (AC-9)", async () => {
+    vi.mocked(agentsApi.list).mockResolvedValue([
+      { id: "agent-1", name: "First Agent", role: "engineer", title: null },
+      { id: "agent-2", name: "Second Agent", role: "engineer", title: null },
+    ] as never);
+    const onUpdate = vi.fn();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue({ status: "backlog", assigneeAgentId: "agent-1", assigneeUserId: null })} onUpdate={onUpdate} sidePanelContentOnly inline />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const trigger = rowTrigger("Assignee");
+    expect(trigger).toBeTruthy();
+    await act(async () => { trigger!.click(); });
+    await flush();
+
+    // Inline expansion renders options inside the sheet, not in a Radix popover.
+    const option = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.trim() === "Second Agent");
+    expect(option).toBeDefined();
+    expect(option!.classList.contains("min-h-(--sz-44px)")).toBe(true);
+
+    await act(async () => { option!.click(); });
+    await flush();
+
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith({ assigneeAgentId: "agent-2", assigneeUserId: null });
+  });
+});
